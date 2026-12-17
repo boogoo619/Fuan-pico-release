@@ -86,18 +86,15 @@ internal fun FloatingToolbarIsland(
 ) {
     // 透明 Augment + backgroundMaterial 下，子按钮若因 LocalDisableAlpha=0.3 建离屏 graphicsLayer
     // 会与玻璃材质合成丢失对比度；将离屏 alpha 保持为 1，禁用态由前景色显式淡化。
+    // backgroundMaterial 固定常驻节点链，避免切深色/毛玻璃时动态拆装导致底层渲染节点重建。
     val paper = palette?.barSurface
-    val surface = when {
-        paper != null -> Modifier
-            .clip(CircleShape)
-            .background(paper, CircleShape)
-            .border(1.dp, palette.barBorder, CircleShape)
-            .vibrantEffect(Vibrant.None)
-        else -> Modifier
-            .clip(CircleShape)
-            .background(Color.Transparent, CircleShape)
-            .backgroundMaterial(style = Material.Thick)
-    }
+    val border = if (paper != null) palette.barBorder else Color.Transparent
+    val surface = Modifier
+        .clip(CircleShape)
+        .backgroundMaterial(style = Material.Thick)
+        .background(paper ?: Color.Transparent, CircleShape)
+        .border(1.dp, border, CircleShape)
+        .then(if (paper != null) Modifier.vibrantEffect(Vibrant.None) else Modifier)
     CompositionLocalProvider(LocalDisableAlpha provides 1f) {
         Row(
             Modifier
@@ -124,20 +121,14 @@ internal fun CenterMicIsland(
     val paper = palette?.barSurface
     CompositionLocalProvider(LocalDisableAlpha provides 1f) {
         Box(Modifier.size(FloatingToolbarTokens.BarHeight), contentAlignment = Alignment.Center) {
-            val ringModifier = if (paper != null) {
-                Modifier
-                    .matchParentSize()
-                    .clip(CircleShape)
-                    .background(paper, CircleShape)
-                    .border(1.dp, palette.barBorder, CircleShape)
-                    .vibrantEffect(Vibrant.None)
-            } else {
-                Modifier
-                    .matchParentSize()
-                    .clip(CircleShape)
-                    .background(Color.Transparent, CircleShape)
-                    .backgroundMaterial(style = Material.Thick)
-            }
+            val border = if (paper != null) palette.barBorder else Color.Transparent
+            val ringModifier = Modifier
+                .matchParentSize()
+                .clip(CircleShape)
+                .backgroundMaterial(style = Material.Thick)
+                .background(paper ?: Color.Transparent, CircleShape)
+                .border(1.dp, border, CircleShape)
+                .then(if (paper != null) Modifier.vibrantEffect(Vibrant.None) else Modifier)
             Box(ringModifier)
             Box(
                 Modifier

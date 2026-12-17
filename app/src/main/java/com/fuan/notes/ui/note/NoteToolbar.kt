@@ -591,7 +591,9 @@ internal fun BarButton(
  * 从按钮上方弹出的面板（AVP `popover(arrowEdge: .bottom)`）。锚点只装按钮和弹层（PICO 文档建议）。
  *
  * - `VerticalPlacement.above(offset)` 按视图坐标系向下为正，故上方视觉空隙传 `-gap`；
- * - 纸张模式下在弹层内部铺设伴生纸色/暗曜石底面与细描边，同时保留系统 3D 阴影；毛玻璃态不铺底回归原生 `Material.Thick`；
+ * - 纸张模式下在弹层内部铺设伴生纸色/暗曜石底面与细描边，同时保留系统 `Material.Thick` 窗面与 3D 阴影；
+ *   禁止在存活弹窗上动态切换 `disableMaterialBackground`，否则会触发 Uni-Render `BufferQueue` 重建、
+ *   `AHardwareBuffer` 失效与 `WindowMaterialProvider` 初始材质锁死导致的切回毛玻璃变黑问题；
  * - 按 key 区分的 [PopoverToggle] 吞掉再点同按钮时的重开，同时允许直接单击另一按钮一次切换。
  */
 @Composable
@@ -622,15 +624,14 @@ internal fun PopoverAbove(
                 cornerRadius = cornerRadius,
                 defaultMinWidth = Dp.Unspecified,
                 defaultMinHeight = Dp.Unspecified,
-                disableMaterialBackground = palette?.popupSurface != null,
             ) {
-                val surface = palette?.popupSurface?.let { bg ->
-                    Modifier
-                        .clip(shape)
-                        .background(bg, shape)
-                        .border(1.dp, palette.popupBorder, shape)
-                        .vibrantEffect(Vibrant.None)
-                } ?: Modifier
+                val popupBg = palette?.popupSurface ?: Color.Transparent
+                val popupBorder = if (palette?.popupSurface != null) palette.popupBorder else Color.Transparent
+                val surface = Modifier
+                    .clip(shape)
+                    .background(popupBg, shape)
+                    .border(1.dp, popupBorder, shape)
+                    .then(if (palette?.popupSurface != null) Modifier.vibrantEffect(Vibrant.None) else Modifier)
                 // FloatingToolbarIsland 为透明底栏把 LocalDisableAlpha 设为 1f；
                 // 弹层自身拥有独立窗面，恢复系统默认 0.3f 使禁用态控件清晰可辨。
                 CompositionLocalProvider(LocalDisableAlpha provides 0.3f) {

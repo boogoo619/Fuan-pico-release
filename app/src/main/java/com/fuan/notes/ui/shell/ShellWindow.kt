@@ -168,11 +168,13 @@ import com.pico.spatial.ui.design.windows.Subwindow
 import com.pico.spatial.ui.design.windows.SubwindowPlacement
 import com.pico.spatial.ui.foundation.geometry.DpOffset3D
 import com.pico.spatial.ui.foundation.geometry.NormalizedPoint3D
+import com.pico.spatial.ui.foundation.material.backgroundMaterial
 import com.pico.spatial.ui.foundation.vibrant.Vibrant
 import com.pico.spatial.ui.foundation.vibrant.vibrantEffect
 import com.pico.spatial.ui.foundation.window.Augment
 import com.pico.spatial.ui.foundation.window.AugmentContentAlignment
 import com.pico.spatial.ui.platform.LengthUnit
+import com.pico.spatial.ui.platform.Material
 import com.pico.spatial.ui.platform.LocalPhysicalLengthConverter
 import com.pico.spatial.ui.platform.LocalSpatialContainerStateManager
 import com.pico.spatial.ui.platform.ability.UpperLimbRenderMode
@@ -1079,12 +1081,16 @@ private fun WindowContainerScope.ShellContent(
         anchor = NormalizedPoint3D(0.5f, 0f, 1f),
         alignment = AugmentContentAlignment.BottomCenter,
         offset = DpOffset3D(0.dp, (-8).dp, 0.dp),
-        cornerRadius = TabBarMetrics.Radius,
-        enableMaterialBackground = !chromePalette.usesPaperAugmentBar,
+        enableMaterialBackground = false,
+        cornerRadius = 0.dp,
         focusable = false,
     ) {
         val tabBarShape = RoundedCornerShape(TabBarMetrics.Radius)
-        Box(Modifier.clip(tabBarShape)) {
+        Box(
+            Modifier
+                .clip(tabBarShape)
+                .backgroundMaterial(style = Material.Regular),
+        ) {
             TabBar(
                 state = state,
                 width = barWidth,

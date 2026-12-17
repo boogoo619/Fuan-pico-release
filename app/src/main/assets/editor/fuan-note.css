@@ -167,6 +167,7 @@ body,
   min-width: 0;
   margin: 0 auto;
   padding: clamp(24px, 2.5vw, 32px) var(--gutter) 112px;
+  background-color: var(--tile-repaint-bg, transparent);
   caret-color: var(--ink);
   overflow-wrap: anywhere;
 }
@@ -818,6 +819,7 @@ body,
   position: relative;
   display: inline-block;
   max-width: 100%;
+  background-color: var(--tile-repaint-bg, transparent);
   cursor: pointer;
   vertical-align: middle;
 }

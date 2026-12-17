@@ -223,7 +223,9 @@ fun NoteWebViewHost(
         readOnly = interactionLocked,
         reduceMotion = reduceMotion,
     )
-    val bgColor = display.toAndroidBackgroundColor()
+    // WebView 恒定保持透明底，纸张/暗色/毛玻璃底面统一由外层 PageCard / Compare 容器承接，
+    // 避免切换外观时反复在透明与不透明合成模式间翻转引起闪烁或撕裂。
+    val bgColor = android.graphics.Color.TRANSPARENT
     val ai = ctrl?.ai
     val aiDraft = ai?.draft
     val aiPatch = ai?.patch
@@ -278,13 +280,12 @@ fun NoteWebViewHost(
         onDispose { host.dispose() }
     }
 
-    LaunchedEffect(host, page, ctrl, config, aiReview, bgColor, interactionLocked) {
+    LaunchedEffect(host, page, ctrl, config, aiReview, interactionLocked) {
         host.syncSession(
             nextPage = page,
             nextCtrl = ctrl,
             nextConfig = config,
             nextAiReview = aiReview,
-            bgColor = bgColor,
             interactionLocked = interactionLocked,
         )
     }
@@ -364,7 +365,6 @@ fun NoteWebViewHost(
                     host.getOrCreateWebView(ctx, bgColor, hidden = hideWebView).apply {
                         visibility = if (hasActiveNote) View.VISIBLE else View.INVISIBLE
                         alpha = if (hideWebView) 0f else 1f
-                        setBackgroundColor(if (hasActiveNote) bgColor else 0x00000000)
                         if (!canFocus && hasFocus()) clearFocus()
                         isFocusable = canFocus
                         isFocusableInTouchMode = canFocus
@@ -374,7 +374,6 @@ fun NoteWebViewHost(
                     if (!host.isActiveWebView(wv)) return@AndroidView
                     wv.visibility = if (hasActiveNote) View.VISIBLE else View.INVISIBLE
                     wv.alpha = if (hideWebView) 0f else 1f
-                    wv.setBackgroundColor(if (hasActiveNote) bgColor else 0x00000000)
                     if (!canFocus && wv.hasFocus()) wv.clearFocus()
                     wv.isFocusable = canFocus
                     wv.isFocusableInTouchMode = canFocus
@@ -400,15 +399,14 @@ fun NoteWebViewHost(
                     cornerRadius = popupRadius,
                     defaultMinWidth = Dp.Unspecified,
                     defaultMinHeight = Dp.Unspecified,
-                    disableMaterialBackground = chromePalette.popupSurface != null,
                 ) {
-                    val surface = chromePalette.popupSurface?.let { bg ->
-                        Modifier
-                            .clip(popupShape)
-                            .background(bg, popupShape)
-                            .border(1.dp, chromePalette.popupBorder, popupShape)
-                            .vibrantEffect(Vibrant.None)
-                    } ?: Modifier
+                    val popupBg = chromePalette.popupSurface ?: Color.Transparent
+                    val popupBorder = if (chromePalette.popupSurface != null) chromePalette.popupBorder else Color.Transparent
+                    val surface = Modifier
+                        .clip(popupShape)
+                        .background(popupBg, popupShape)
+                        .border(1.dp, popupBorder, popupShape)
+                        .then(if (chromePalette.popupSurface != null) Modifier.vibrantEffect(Vibrant.None) else Modifier)
                     CompositionLocalProvider(LocalDisableAlpha provides 0.3f) {
                         Column(
                             surface
@@ -504,6 +502,9 @@ private class NoteWebViewBridgeController(
     private var latestAiReview: WebAiReview? = initialAiReview
     private var latestInteractionLocked: Boolean = initialInteractionLocked
     private var pendingShowKeyboardRunnable: Runnable? = null
+    private var pendingConfigRunnable: Runnable? = null
+    private var pendingVisualRepaint = false
+    private val pendingRepaintRunnables = mutableListOf<Runnable>()
     private var pendingFocusOnWindowFocus = false
 
     private val imageProvider = NoteImageProvider(
@@ -645,7 +646,6 @@ private class NoteWebViewBridgeController(
         nextCtrl: EditorController?,
         nextConfig: WebEditorConfig,
         nextAiReview: WebAiReview?,
-        bgColor: Int,
         interactionLocked: Boolean,
     ) {
         if (disposed) return
@@ -681,7 +681,6 @@ private class NoteWebViewBridgeController(
             latestInteractionLocked = interactionLocked
             webView?.let { wv ->
                 wv.visibility = View.VISIBLE
-                wv.setBackgroundColor(bgColor)
             }
             applyFocusable(!interactionLocked)
             if (pageReady) {
@@ -702,7 +701,7 @@ private class NoteWebViewBridgeController(
             }
             applyFocusable(!interactionLocked)
         }
-        updateConfig(nextConfig, bgColor)
+        updateConfig(nextConfig)
         updateAiReview(nextAiReview)
     }
 
@@ -712,6 +711,8 @@ private class NoteWebViewBridgeController(
         captureViewStateFor(oldCtrl, bindGeneration)
         pendingFocusOnWindowFocus = false
         cancelPendingKeyboard()
+        cancelPendingConfig()
+        cancelPendingRepaint()
         if (blurIfEditing && latestConfig.editing) {
             blurAndHideKeyboard()
             oldPage?.repo?.flushAll()
@@ -764,6 +765,8 @@ private class NoteWebViewBridgeController(
             aiReview = latestAiReview,
         )
         val script = NoteWebBridge.buildStartScript(payload)
+        cancelPendingConfig()
+        cancelPendingRepaint()
         val wv = webView
         if (wv != null) {
             if (shouldFocus) {
@@ -795,18 +798,32 @@ private class NoteWebViewBridgeController(
         page.let { }
     }
 
-    private fun updateConfig(nextConfig: WebEditorConfig, bgColor: Int) {
+    private fun updateConfig(nextConfig: WebEditorConfig) {
         val ctrl = boundCtrl ?: return
         val page = boundPage ?: return
         val previous = latestConfig
         latestConfig = nextConfig
-        webView?.setBackgroundColor(bgColor)
 
         if (!pageReady || disposed) return
+        val editingChanged = nextConfig.editing != previous.editing
+        val visualChanged =
+            nextConfig.theme != previous.theme ||
+                nextConfig.pageWidth != previous.pageWidth ||
+                nextConfig.size != previous.size ||
+                nextConfig.source != previous.source ||
+                nextConfig.compact != previous.compact
         if (nextConfig != previous) {
-            eval(NoteWebBridge.buildConfigureScript(nextConfig))
+            if (editingChanged) {
+                cancelPendingConfig()
+                eval(NoteWebBridge.buildConfigureScript(latestConfig))
+                if (visualChanged) {
+                    scheduleNativeRepaintSettle()
+                }
+            } else {
+                scheduleCoalescedConfigure(visualChanged)
+            }
         }
-        if (nextConfig.editing != previous.editing) {
+        if (editingChanged) {
             if (nextConfig.editing && !latestInteractionLocked) {
                 val tapOffset = ctrl.pendingEditAtOffset
                 ctrl.pendingEditAtOffset = null
@@ -819,6 +836,61 @@ private class NoteWebViewBridgeController(
                 blurAndHideKeyboard()
                 page.repo.flushAll()
             }
+        }
+    }
+
+    private fun scheduleCoalescedConfigure(visualChanged: Boolean) {
+        if (visualChanged) {
+            pendingVisualRepaint = true
+        }
+        if (pendingConfigRunnable != null) return
+        val wv = webView
+        val task = Runnable {
+            pendingConfigRunnable = null
+            if (disposed || !pageReady || boundCtrl == null) {
+                pendingVisualRepaint = false
+                return@Runnable
+            }
+            val shouldRepaint = pendingVisualRepaint
+            pendingVisualRepaint = false
+            val target = webView
+            val script = NoteWebBridge.buildConfigureScript(latestConfig)
+            if (target != null) {
+                target.evaluateJavascript(script) {
+                    if (!disposed && webView === target && shouldRepaint) {
+                        target.postInvalidateOnAnimation()
+                    }
+                }
+                if (shouldRepaint) {
+                    scheduleNativeRepaintSettle()
+                }
+            } else {
+                eval(script)
+            }
+        }
+        pendingConfigRunnable = task
+        if (wv != null) {
+            wv.postOnAnimation(task)
+        } else {
+            mainHandler.post(task)
+        }
+    }
+
+    private fun scheduleNativeRepaintSettle() {
+        cancelPendingRepaint()
+        val target = webView ?: return
+        target.postInvalidateOnAnimation()
+        for (delayMs in longArrayOf(110L, 240L)) {
+            val settleTask = object : Runnable {
+                override fun run() {
+                    pendingRepaintRunnables.remove(this)
+                    if (disposed || !pageReady || webView !== target) return
+                    target.invalidate()
+                    target.postInvalidateOnAnimation()
+                }
+            }
+            pendingRepaintRunnables.add(settleTask)
+            mainHandler.postDelayed(settleTask, delayMs)
         }
     }
 
@@ -998,6 +1070,8 @@ private class NoteWebViewBridgeController(
         pendingFocusOnWindowFocus = false
         onRenderedClientIdChange(null)
         cancelPendingKeyboard()
+        cancelPendingConfig()
+        cancelPendingRepaint()
         mainHandler.removeCallbacksAndMessages(null)
         boundCtrl?.let { ctrl ->
             ctrl.doc.changeListeners.remove(docListener)
@@ -1020,6 +1094,23 @@ private class NoteWebViewBridgeController(
     private fun cancelPendingKeyboard() {
         pendingShowKeyboardRunnable?.let(mainHandler::removeCallbacks)
         pendingShowKeyboardRunnable = null
+    }
+
+    private fun cancelPendingConfig() {
+        val task = pendingConfigRunnable
+        pendingConfigRunnable = null
+        pendingVisualRepaint = false
+        if (task != null) {
+            webView?.removeCallbacks(task)
+            mainHandler.removeCallbacks(task)
+        }
+    }
+
+    private fun cancelPendingRepaint() {
+        for (task in pendingRepaintRunnables) {
+            mainHandler.removeCallbacks(task)
+        }
+        pendingRepaintRunnables.clear()
     }
 
     private fun eval(script: String) {

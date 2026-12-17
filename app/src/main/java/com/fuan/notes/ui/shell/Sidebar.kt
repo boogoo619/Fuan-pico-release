@@ -115,9 +115,10 @@ fun Sidebar(
     modifier: Modifier = Modifier,
 ) {
     val bar = state.sidebar
-    val surface = palette.sidebarSurface?.let { bg ->
-        Modifier.background(bg).vibrantEffect(Vibrant.None)
-    } ?: Modifier
+    val bg = palette.sidebarSurface ?: Color.Transparent
+    val surface = Modifier
+        .background(bg)
+        .then(if (palette.sidebarSurface != null) Modifier.vibrantEffect(Vibrant.None) else Modifier)
     Column(
         modifier
             .fillMaxSize()

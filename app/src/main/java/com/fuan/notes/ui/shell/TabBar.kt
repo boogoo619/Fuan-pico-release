@@ -27,6 +27,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -75,6 +76,7 @@ import com.pico.spatial.ui.design.HorizontalDivider
 import com.pico.spatial.ui.design.Icon
 import com.pico.spatial.ui.design.IconButton
 import com.pico.spatial.ui.design.IconButtonDefaults
+import com.pico.spatial.ui.design.LocalDisableAlpha
 import com.pico.spatial.ui.design.PicoTheme
 import com.pico.spatial.ui.design.Text
 import com.pico.spatial.ui.design.icons.PicoIcons
@@ -144,13 +146,12 @@ fun TabBar(
     val page = state.page
     val barPalette = palette.forAugmentBar()
     val barShape = RoundedCornerShape(TabBarMetrics.Radius)
-    val surface = barPalette.barSurface?.let { bg ->
-        Modifier
-            .clip(barShape)
-            .background(bg, barShape)
-            .border(1.dp, barPalette.barBorder, barShape)
-            .vibrantEffect(Vibrant.None)
-    } ?: Modifier
+    val barBg = barPalette.barSurface ?: Color.Transparent
+    val barBorder = if (barPalette.barSurface != null) barPalette.barBorder else Color.Transparent
+    val surface = Modifier
+        .background(barBg, barShape)
+        .border(1.dp, barBorder, barShape)
+        .then(if (barPalette.barSurface != null) Modifier.vibrantEffect(Vibrant.None) else Modifier)
 
     val controller = remember { TabDragController() }
     val scroll = rememberScrollState()
@@ -167,184 +168,186 @@ fun TabBar(
         }
     }
 
-    Row(
-        Modifier
-            .width(width)
-            .then(surface)
-            .padding(TabBarMetrics.Padding),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        if (!minimal && !comparing) {
-            BarButton(
-                FuanIcons.Sidebar,
-                if (sidebarOpen) "收起侧栏" else "显示侧栏",
-                palette = barPalette,
-                enabled = sidebarEnabled,
-                selected = sidebarOpen,
-                onClick = onToggleSidebar,
-            )
-        }
-        if (!minimal) BarButton(FuanIcons.ChevronLeft, "后退", palette = barPalette, enabled = page?.canBack == true) { page?.back() }
-        if (!minimal) BarButton(FuanIcons.ChevronRight, "前进", palette = barPalette, enabled = page?.canForward == true) { page?.forward() }
-
-        BoxWithConstraints(
+    CompositionLocalProvider(LocalDisableAlpha provides 1f) {
+        Row(
             Modifier
-                .weight(1f)
-                .height(TabBarMetrics.RowHeight)
-                .pointerInput(Unit) {
-                    awaitPointerEventScope {
-                        while (true) {
-                            val ev = awaitPointerEvent(PointerEventPass.Main)
-                            if (ev.type == PointerEventType.Scroll) {
-                                val change = ev.changes.firstOrNull() ?: continue
-                                val dy = change.scrollDelta.y
-                                val dx = change.scrollDelta.x
-                                if (abs(dx) < 1e-4f && abs(dy) > 1e-4f && scroll.maxValue > 0) {
-                                    scroll.dispatchRawDelta(dy * 64f)
-                                    ev.changes.forEach { it.consume() }
+                .width(width)
+                .then(surface)
+                .padding(TabBarMetrics.Padding),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (!minimal && !comparing) {
+                BarButton(
+                    FuanIcons.Sidebar,
+                    if (sidebarOpen) "收起侧栏" else "显示侧栏",
+                    palette = barPalette,
+                    enabled = sidebarEnabled,
+                    selected = sidebarOpen,
+                    onClick = onToggleSidebar,
+                )
+            }
+            if (!minimal) BarButton(FuanIcons.ChevronLeft, "后退", palette = barPalette, enabled = page?.canBack == true) { page?.back() }
+            if (!minimal) BarButton(FuanIcons.ChevronRight, "前进", palette = barPalette, enabled = page?.canForward == true) { page?.forward() }
+
+            BoxWithConstraints(
+                Modifier
+                    .weight(1f)
+                    .height(TabBarMetrics.RowHeight)
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val ev = awaitPointerEvent(PointerEventPass.Main)
+                                if (ev.type == PointerEventType.Scroll) {
+                                    val change = ev.changes.firstOrNull() ?: continue
+                                    val dy = change.scrollDelta.y
+                                    val dx = change.scrollDelta.x
+                                    if (abs(dx) < 1e-4f && abs(dy) > 1e-4f && scroll.maxValue > 0) {
+                                        scroll.dispatchRawDelta(dy * 64f)
+                                        ev.changes.forEach { it.consume() }
+                                    }
                                 }
                             }
                         }
                     }
-                }
-                .onSizeChanged { viewportWidthPx = it.width.toFloat() },
-        ) {
-            val count = state.tabs.size.coerceAtLeast(1)
-            val minTab = if (minimal) TabBarMetrics.MinimalTab else TabBarMetrics.MinTab
-            val even = (maxWidth - TabBarMetrics.Gap * (count - 1)) / count
-            val overflow = even < minTab
-            val tabWidth = if (overflow) minTab else even
-            val edgePadding = if (overflow) TabBarMetrics.EdgeFade else 0.dp
-            val tabWidthPx = with(density) { tabWidth.toPx() }
-            val stepPx = with(density) { (tabWidth + TabBarMetrics.Gap).toPx() }
-            val edgePaddingPx = with(density) { edgePadding.toPx() }
-            val maxRubberPx = with(density) { TabBarDragLogic.MaxRubberDp.dp.toPx() }
+                    .onSizeChanged { viewportWidthPx = it.width.toFloat() },
+            ) {
+                val count = state.tabs.size.coerceAtLeast(1)
+                val minTab = if (minimal) TabBarMetrics.MinimalTab else TabBarMetrics.MinTab
+                val even = (maxWidth - TabBarMetrics.Gap * (count - 1)) / count
+                val overflow = even < minTab
+                val tabWidth = if (overflow) minTab else even
+                val edgePadding = if (overflow) TabBarMetrics.EdgeFade else 0.dp
+                val tabWidthPx = with(density) { tabWidth.toPx() }
+                val stepPx = with(density) { (tabWidth + TabBarMetrics.Gap).toPx() }
+                val edgePaddingPx = with(density) { edgePadding.toPx() }
+                val maxRubberPx = with(density) { TabBarDragLogic.MaxRubberDp.dp.toPx() }
 
-            val displayTabs = TabBarDragLogic.resolvePreviewOrder(state.tabs, controller.previewOrder) { it.id }
+                val displayTabs = TabBarDragLogic.resolvePreviewOrder(state.tabs, controller.previewOrder) { it.id }
 
-            // 溢出拖动到轨道左右边缘热区时平滑自动滚动并同步推进标签偏移
-            LaunchedEffect(controller.draggingId, overflow, stepPx, viewportWidthPx, reduceMotion) {
-                val activeDragId = controller.draggingId ?: return@LaunchedEffect
-                if (!overflow || viewportWidthPx <= 1f) return@LaunchedEffect
-                val hotZonePx = with(density) { TabBarDragLogic.AutoScrollHotZoneDp.dp.toPx() }
-                val maxSpeedPxPerSec = with(density) { TabBarDragLogic.AutoScrollMaxSpeedDpPerSec.dp.toPx() }
-                var lastNanos = 0L
-                while (controller.draggingId == activeDragId) {
-                    val desiredDelta = withFrameNanos { nanos ->
-                        val dt = if (lastNanos == 0L) 0f else ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
-                        lastNanos = nanos
-                        if (dt <= 0f) return@withFrameNanos 0f
-                        val currentList = TabBarDragLogic.resolvePreviewOrder(state.tabs, controller.previewOrder) { it.id }
-                        val idx = currentList.indexOfFirst { it.id == activeDragId }
-                        if (idx < 0) return@withFrameNanos 0f
-                        val centerInContent = edgePaddingPx + idx * stepPx + tabWidthPx / 2f + controller.rawOffset
-                        val centerInViewport = centerInContent - scroll.value
-                        val velocity = TabBarDragLogic.computeAutoScrollVelocity(
-                            centerInViewport = centerInViewport,
-                            viewportWidth = viewportWidthPx,
-                            hotZonePx = hotZonePx,
-                            scrollValue = scroll.value,
-                            scrollMaxValue = scroll.maxValue,
-                            maxSpeedPxPerSec = maxSpeedPxPerSec,
-                        )
-                        velocity * dt
-                    }
-                    if (abs(desiredDelta) > 0.05f && controller.draggingId == activeDragId) {
-                        val scrolled = scroll.scrollBy(desiredDelta)
-                        if (abs(scrolled) > 0.01f && controller.draggingId == activeDragId) {
-                            controller.applyAutoScrollDelta(
-                                scrollDelta = scrolled,
-                                state = state,
-                                scope = scope,
-                                stepPx = stepPx,
-                                maxRubberPx = maxRubberPx,
-                                reduceMotion = reduceMotion,
+                // 溢出拖动到轨道左右边缘热区时平滑自动滚动并同步推进标签偏移
+                LaunchedEffect(controller.draggingId, overflow, stepPx, viewportWidthPx, reduceMotion) {
+                    val activeDragId = controller.draggingId ?: return@LaunchedEffect
+                    if (!overflow || viewportWidthPx <= 1f) return@LaunchedEffect
+                    val hotZonePx = with(density) { TabBarDragLogic.AutoScrollHotZoneDp.dp.toPx() }
+                    val maxSpeedPxPerSec = with(density) { TabBarDragLogic.AutoScrollMaxSpeedDpPerSec.dp.toPx() }
+                    var lastNanos = 0L
+                    while (controller.draggingId == activeDragId) {
+                        val desiredDelta = withFrameNanos { nanos ->
+                            val dt = if (lastNanos == 0L) 0f else ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                            lastNanos = nanos
+                            if (dt <= 0f) return@withFrameNanos 0f
+                            val currentList = TabBarDragLogic.resolvePreviewOrder(state.tabs, controller.previewOrder) { it.id }
+                            val idx = currentList.indexOfFirst { it.id == activeDragId }
+                            if (idx < 0) return@withFrameNanos 0f
+                            val centerInContent = edgePaddingPx + idx * stepPx + tabWidthPx / 2f + controller.rawOffset
+                            val centerInViewport = centerInContent - scroll.value
+                            val velocity = TabBarDragLogic.computeAutoScrollVelocity(
+                                centerInViewport = centerInViewport,
+                                viewportWidth = viewportWidthPx,
+                                hotZonePx = hotZonePx,
+                                scrollValue = scroll.value,
+                                scrollMaxValue = scroll.maxValue,
+                                maxSpeedPxPerSec = maxSpeedPxPerSec,
                             )
+                            velocity * dt
+                        }
+                        if (abs(desiredDelta) > 0.05f && controller.draggingId == activeDragId) {
+                            val scrolled = scroll.scrollBy(desiredDelta)
+                            if (abs(scrolled) > 0.01f && controller.draggingId == activeDragId) {
+                                controller.applyAutoScrollDelta(
+                                    scrollDelta = scrolled,
+                                    state = state,
+                                    scope = scope,
+                                    stepPx = stepPx,
+                                    maxRubberPx = maxRubberPx,
+                                    reduceMotion = reduceMotion,
+                                )
+                            }
                         }
                     }
                 }
-            }
 
-            // 底层：纯 Z=0 让位轨道（不挂 zOffset，避免产生槽位窗户裁切与离屏压平）
-            EdgeFade(scroll, edgePadding) {
-                Row(
-                    Modifier
-                        .fillMaxHeight()
-                        .horizontalScroll(scroll)
-                        // 留白写在滚动内容里：滚到两头时首尾标签正好落在渐隐区之外
-                        .padding(horizontal = edgePadding),
-                    horizontalArrangement = Arrangement.spacedBy(TabBarMetrics.Gap),
-                ) {
-                    displayTabs.forEach { tab ->
-                        key(tab.id) {
-                            TabChip(
-                                state = state,
-                                tab = tab,
-                                width = tabWidth,
-                                stepPx = stepPx,
-                                maxRubberPx = maxRubberPx,
-                                palette = barPalette,
-                                controller = controller,
-                                scope = scope,
-                                reduceMotion = reduceMotion,
-                            )
+                // 底层：纯 Z=0 让位轨道（不挂 zOffset，避免产生槽位窗户裁切与离屏压平）
+                EdgeFade(scroll, edgePadding) {
+                    Row(
+                        Modifier
+                            .fillMaxHeight()
+                            .horizontalScroll(scroll)
+                            // 留白写在滚动内容里：滚到两头时首尾标签正好落在渐隐区之外
+                            .padding(horizontal = edgePadding),
+                        horizontalArrangement = Arrangement.spacedBy(TabBarMetrics.Gap),
+                    ) {
+                        displayTabs.forEach { tab ->
+                            key(tab.id) {
+                                TabChip(
+                                    state = state,
+                                    tab = tab,
+                                    width = tabWidth,
+                                    stepPx = stepPx,
+                                    maxRubberPx = maxRubberPx,
+                                    palette = barPalette,
+                                    controller = controller,
+                                    scope = scope,
+                                    reduceMotion = reduceMotion,
+                                )
+                            }
                         }
                     }
                 }
+
+                // 顶层：独立浮起胶囊，脱离 EdgeFade 与 slot 边界，先整块横向 offset 再缩放与 zOffset 浮起
+                val elevatedId = controller.elevatedTabId
+                val elevatedTab = elevatedId?.let { id -> displayTabs.firstOrNull { it.id == id } }
+                if (elevatedTab != null) {
+                    ElevatedTabOverlay(
+                        tab = elevatedTab,
+                        isCurrent = elevatedTab.id == state.currentId,
+                        closable = elevatedTab.id == state.currentId && state.tabs.size > 1,
+                        shared = state.isShared(elevatedTab),
+                        width = tabWidth,
+                        palette = barPalette,
+                        xPxProvider = {
+                            val list = TabBarDragLogic.resolvePreviewOrder(state.tabs, controller.previewOrder) { it.id }
+                            val idx = list.indexOfFirst { it.id == elevatedTab.id }.coerceAtLeast(0)
+                            val rawX = edgePaddingPx + idx * stepPx - scroll.value + controller.visualOffsetFor(elevatedTab.id)
+                            if (overflow) {
+                                rawX.coerceIn(-4f, (viewportWidthPx - tabWidthPx + 4f).coerceAtLeast(0f))
+                            } else {
+                                rawX
+                            }
+                        },
+                        scaleProvider = { controller.scaleAnim.value },
+                        liftPxProvider = { with(density) { controller.liftAnim.value.dp.toPx() } },
+                    )
+                }
             }
 
-            // 顶层：独立浮起胶囊，脱离 EdgeFade 与 slot 边界，先整块横向 offset 再缩放与 zOffset 浮起
-            val elevatedId = controller.elevatedTabId
-            val elevatedTab = elevatedId?.let { id -> displayTabs.firstOrNull { it.id == id } }
-            if (elevatedTab != null) {
-                ElevatedTabOverlay(
-                    tab = elevatedTab,
-                    isCurrent = elevatedTab.id == state.currentId,
-                    closable = elevatedTab.id == state.currentId && state.tabs.size > 1,
-                    shared = state.isShared(elevatedTab),
-                    width = tabWidth,
+            if (!minimal && !comparing) {
+                BarButton(PicoIcons.Outlined.Plus, "新建标签页", palette = barPalette, onClick = state::addStartTab)
+            }
+            if (!minimal && comparing) {
+                ColumnsButton(state, barPalette, palette)
+            }
+            if (!minimal) BarButton(
+                FuanIcons.Compare,
+                if (comparing) "退出并排对照" else "并排对照",
+                palette = barPalette,
+                enabled = comparing || state.tabs.size >= 2,
+                selected = comparing,
+                onClick = onCompare,
+            )
+            if (!minimal && !comparing) {
+                BarButton(
+                    FuanIcons.SidebarRight,
+                    if (aiSidebarOpen) "收起 AI 侧栏" else "AI 侧栏",
                     palette = barPalette,
-                    xPxProvider = {
-                        val list = TabBarDragLogic.resolvePreviewOrder(state.tabs, controller.previewOrder) { it.id }
-                        val idx = list.indexOfFirst { it.id == elevatedTab.id }.coerceAtLeast(0)
-                        val rawX = edgePaddingPx + idx * stepPx - scroll.value + controller.visualOffsetFor(elevatedTab.id)
-                        if (overflow) {
-                            rawX.coerceIn(-4f, (viewportWidthPx - tabWidthPx + 4f).coerceAtLeast(0f))
-                        } else {
-                            rawX
-                        }
-                    },
-                    scaleProvider = { controller.scaleAnim.value },
-                    liftPxProvider = { with(density) { controller.liftAnim.value.dp.toPx() } },
+                    enabled = aiSidebarEnabled,
+                    selected = aiSidebarOpen,
+                    badgeDot = aiSidebarBadge,
+                    onClick = onToggleAiSidebar,
                 )
             }
-        }
-
-        if (!minimal && !comparing) {
-            BarButton(PicoIcons.Outlined.Plus, "新建标签页", palette = barPalette, onClick = state::addStartTab)
-        }
-        if (!minimal && comparing) {
-            ColumnsButton(state, barPalette, palette)
-        }
-        if (!minimal) BarButton(
-            FuanIcons.Compare,
-            if (comparing) "退出并排对照" else "并排对照",
-            palette = barPalette,
-            enabled = comparing || state.tabs.size >= 2,
-            selected = comparing,
-            onClick = onCompare,
-        )
-        if (!minimal && !comparing) {
-            BarButton(
-                FuanIcons.SidebarRight,
-                if (aiSidebarOpen) "收起 AI 侧栏" else "AI 侧栏",
-                palette = barPalette,
-                enabled = aiSidebarEnabled,
-                selected = aiSidebarOpen,
-                badgeDot = aiSidebarBadge,
-                onClick = onToggleAiSidebar,
-            )
         }
     }
 }
@@ -818,16 +821,20 @@ private fun BarButton(
     badgeDot: Boolean = false,
     onClick: () -> Unit,
 ) {
+    val contentTint = when {
+        selected -> palette.activePillContent
+        enabled -> palette.primary
+        else -> palette.disabled
+    }
     val colors = when {
         selected -> IconButtonDefaults.iconButtonColors(
             containerColor = palette.activePillFill,
-            contentColor = palette.activePillContent,
+            contentColor = contentTint,
         )
-        palette.isPaper -> IconButtonDefaults.iconButtonColors(
+        else -> IconButtonDefaults.iconButtonColors(
             containerColor = palette.controlFill,
-            contentColor = if (enabled) palette.primary else palette.disabled,
+            contentColor = contentTint,
         )
-        else -> IconButtonDefaults.iconButtonColors()
     }
     Box(contentAlignment = Alignment.Center) {
         IconButton(
@@ -837,7 +844,7 @@ private fun BarButton(
             colors = colors,
             modifier = Modifier.semantics { contentDescription = label },
         ) {
-            Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp))
+            Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp), tint = contentTint)
         }
         if (badgeDot && !selected) {
             Box(
@@ -1090,7 +1097,8 @@ private fun TabMenu(
     val page = tab.page
     val navigator = LocalSpatialNavigator.current
     val canvasPath = page.currentPath?.takeIf { page.isCanvas }
-    Menu(onDismissRequest = onDismiss) {
+    CompositionLocalProvider(LocalDisableAlpha provides 0.3f) {
+        Menu(onDismissRequest = onDismiss) {
         Item("在右侧打开同一篇", FuanIcons.Duplicate) { onDismiss(); state.duplicate(tab.id) }
         Item("移到新窗口", FuanIcons.NewWindow, enabled = !single) { onClearImmediate(); state.moveToNewWindow(tab.id) }
         if (canvasPath != null) {
@@ -1107,7 +1115,8 @@ private fun TabMenu(
         Item("复制双链", com.fuan.notes.ui.common.LinkIcon, enabled = page.isNote) { onDismiss(); state.copyLink(tab.id) }
         HorizontalDivider()
         Item("关闭标签页", FuanIcons.Close, enabled = !single, destructive = true) { onClearImmediate(); state.close(tab.id) }
-        Item("关闭其他标签页", FuanIcons.Close, enabled = !single, destructive = true) { onClearImmediate(); state.closeOthers(tab.id) }
+            Item("关闭其他标签页", FuanIcons.Close, enabled = !single, destructive = true) { onClearImmediate(); state.closeOthers(tab.id) }
+        }
     }
 }
 
@@ -1151,30 +1160,32 @@ private fun ColumnsButton(state: ShellState, barPalette: WindowChromePalette, po
                 defaultMinWidth = Dp.Unspecified,
                 defaultMinHeight = Dp.Unspecified,
             ) {
-                val popupMod = popupPalette.popupSurface?.let { bg ->
-                    Modifier
-                        .clip(popupShape)
-                        .background(bg, popupShape)
-                        .border(1.dp, popupPalette.popupBorder, popupShape)
-                        .vibrantEffect(Vibrant.None)
-                } ?: Modifier
-                androidx.compose.foundation.layout.Column(popupMod.padding(20.dp)) {
-                    Text("同时显示", style = PicoTheme.typography.titleSmall, color = popupPalette.primary)
-                    androidx.compose.foundation.layout.Spacer(Modifier.height(12.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for (n in 2..minOf(CompareMetrics.MaxColumns, state.tabs.size)) {
-                            val selected = n == state.shownColumns
-                            com.pico.spatial.ui.design.Button(
-                                onClick = { state.columns = n; open = false },
-                                colors = if (selected) com.pico.spatial.ui.design.ButtonDefaults.buttonColors(
-                                    containerColor = popupPalette.activePillFill,
-                                    contentColor = popupPalette.activePillContent,
-                                ) else com.pico.spatial.ui.design.ButtonDefaults.buttonColors(
-                                    containerColor = popupPalette.controlFill,
-                                    contentColor = popupPalette.primary,
-                                ),
-                                modifier = Modifier.semantics { contentDescription = "$n 篇" },
-                            ) { Text("$n 篇") }
+                val popupBg = popupPalette.popupSurface ?: Color.Transparent
+                val popupBorder = if (popupPalette.popupSurface != null) popupPalette.popupBorder else Color.Transparent
+                val popupMod = Modifier
+                    .clip(popupShape)
+                    .background(popupBg, popupShape)
+                    .border(1.dp, popupBorder, popupShape)
+                    .then(if (popupPalette.popupSurface != null) Modifier.vibrantEffect(Vibrant.None) else Modifier)
+                CompositionLocalProvider(LocalDisableAlpha provides 0.3f) {
+                    androidx.compose.foundation.layout.Column(popupMod.padding(20.dp)) {
+                        Text("同时显示", style = PicoTheme.typography.titleSmall, color = popupPalette.primary)
+                        androidx.compose.foundation.layout.Spacer(Modifier.height(12.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            for (n in 2..minOf(CompareMetrics.MaxColumns, state.tabs.size)) {
+                                val selected = n == state.shownColumns
+                                com.pico.spatial.ui.design.Button(
+                                    onClick = { state.columns = n; open = false },
+                                    colors = if (selected) com.pico.spatial.ui.design.ButtonDefaults.buttonColors(
+                                        containerColor = popupPalette.activePillFill,
+                                        contentColor = popupPalette.activePillContent,
+                                    ) else com.pico.spatial.ui.design.ButtonDefaults.buttonColors(
+                                        containerColor = popupPalette.controlFill,
+                                        contentColor = popupPalette.primary,
+                                    ),
+                                    modifier = Modifier.semantics { contentDescription = "$n 篇" },
+                                ) { Text("$n 篇") }
+                            }
                         }
                     }
                 }
