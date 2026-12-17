@@ -3,6 +3,7 @@ package com.fuan.notes.ui.starfield
 import android.graphics.Bitmap
 import com.fuan.notes.core.starfield.StarFieldFront
 import com.fuan.notes.core.starfield.StarFieldLook
+import com.fuan.notes.core.starfield.StarLinkAvoidance
 import com.fuan.notes.core.starfield.V3
 import com.pico.spatial.core.ecs.BoundingBox
 import com.pico.spatial.core.ecs.resource.BlendingMode
@@ -256,7 +257,7 @@ class StarQuadBatch(name: String, val capacity: Int, extent: Float) {
 }
 
 /**
- * 3D 二次贝塞尔弧形流光连线批次：每条连线 12 段相机视向自适应 Ribbon，两端平滑淡出，支持颜色渐变与生长截断。
+ * 3D 二次贝塞尔弧形流光连线批次：每条连线 20 段相机视向自适应 Ribbon，两端平滑淡出，支持头显避让、近眼柔隐、颜色渐变与生长截断。
  */
 class StarCurvedLinkBatch(name: String, val maxLinks: Int, extent: Float, val segments: Int = SEGMENTS) {
     val capacity = max(1, maxLinks * segments)
@@ -288,12 +289,16 @@ class StarCurvedLinkBatch(name: String, val maxLinks: Int, extent: Float, val se
         eye: V3,
         grow: Float = 1f,
         fadeAt: Float = 1f,
+        avoidRadius: Float = 0f,
+        fadeInner: Float = 0f,
+        fadeOuter: Float = 0f,
     ) {
         if (grow <= 0.002f || brightness <= 0.001f) return
         val chord = to - from
         val len = chord.length()
         if (len < 1e-4f) return
-        val ctrl = controlPoint(from, to)
+        val ctrl = if (avoidRadius > 0f) StarLinkAvoidance.controlPoint(from, to, eye, avoidRadius) else controlPoint(from, to)
+        val applyEyeFade = fadeOuter > fadeInner
         val cu = (lineUv[0] + lineUv[2]) * 0.5f
         val v0 = lineUv[1]
         val v1 = lineUv[3]
@@ -308,6 +313,14 @@ class StarCurvedLinkBatch(name: String, val maxLinks: Int, extent: Float, val se
 
             val p0 = bezier(from, ctrl, to, e0)
             val p1 = bezier(from, ctrl, to, e1)
+            var k0 = brightness * endFade(e0, fadeAt)
+            var k1 = brightness * endFade(e1, fadeAt)
+            if (applyEyeFade) {
+                k0 *= StarLinkAvoidance.eyeFade(p0, eye, fadeInner, fadeOuter)
+                k1 *= StarLinkAvoidance.eyeFade(p1, eye, fadeInner, fadeOuter)
+            }
+            if (k0 < 0.002f && k1 < 0.002f) continue
+
             val tanDir = (p1 - p0).let { if (it.lengthSquared() > 1e-10f) it.normalized() else chord / len }
             val mid = (p0 + p1) * 0.5f
             val toEye = (eye - mid).let { if (it.lengthSquared() > 1e-8f) it.normalized() else V3(0f, 0f, 1f) }
@@ -318,8 +331,6 @@ class StarCurvedLinkBatch(name: String, val maxLinks: Int, extent: Float, val se
 
             val w0 = side * (halfWidth * endTaper(e0, fadeAt))
             val w1 = side * (halfWidth * endTaper(e1, fadeAt))
-            val k0 = brightness * endFade(e0, fadeAt)
-            val k1 = brightness * endFade(e1, fadeAt)
             val col0 = cFrom + (cTo - cFrom) * e0
             val col1 = cFrom + (cTo - cFrom) * e1
             val rgba0 = StarFieldAtlas.pack(col0.x * k0, col0.y * k0, col0.z * k0)
@@ -350,20 +361,11 @@ class StarCurvedLinkBatch(name: String, val maxLinks: Int, extent: Float, val se
     }
 
     companion object {
-        const val SEGMENTS = 12
+        const val SEGMENTS = 20
 
-        fun controlPoint(from: V3, to: V3): V3 {
-            val mid = (from + to) * 0.5f
-            val len = from.distance(to)
-            val archOut = if (mid.lengthSquared() > 1e-5f) mid.normalized() else V3.UP
-            val dir = (archOut + V3(0f, 0.35f, 0f)).normalized()
-            return mid + dir * (len * 0.12f)
-        }
+        fun controlPoint(from: V3, to: V3): V3 = StarLinkAvoidance.baseControlPoint(from, to)
 
-        fun bezier(p0: V3, p1: V3, p2: V3, t: Float): V3 {
-            val u = 1f - t
-            return p0 * (u * u) + p1 * (2f * u * t) + p2 * (t * t)
-        }
+        fun bezier(p0: V3, p1: V3, p2: V3, t: Float): V3 = StarLinkAvoidance.bezier(p0, p1, p2, t)
 
         private fun endFade(t: Float, fadeAt: Float = 1f): Float {
             val lo = (t / 0.08f).coerceIn(0f, 1f)

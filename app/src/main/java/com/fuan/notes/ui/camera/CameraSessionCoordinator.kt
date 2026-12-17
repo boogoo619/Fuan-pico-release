@@ -1,10 +1,9 @@
 package com.fuan.notes.ui.camera
 
 import android.Manifest
-import android.app.Activity
 import android.content.Context
-import android.content.ContextWrapper
 import android.content.pm.PackageManager
+import com.fuan.notes.ui.common.findActivity
 import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -146,7 +145,7 @@ object CameraSessionCoordinator {
         }
         val hasPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
             PackageManager.PERMISSION_GRANTED
-        if (hasPerm || StereoCaptureEngine.isMockCaptureEnabled()) {
+        if (hasPerm || StereoCaptureEngine.isMockCaptureEnabled(context)) {
             openCameraStage(navigator, origin, onNotify)
             return
         }
@@ -302,11 +301,5 @@ object CameraSessionCoordinator {
             }
         }
         return aliveSessionCount <= 0
-    }
-
-    private tailrec fun Context.findActivity(): Activity? = when (this) {
-        is Activity -> this
-        is ContextWrapper -> baseContext.findActivity()
-        else -> null
     }
 }

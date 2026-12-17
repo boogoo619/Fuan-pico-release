@@ -142,6 +142,9 @@ class CanvasState(
 
     var drawTool by mutableStateOf(CanvasDrawTool.SELECT)
     val isDrawing: Boolean get() = drawTool.isDrawing
+    var drawPanMode by mutableStateOf(false)
+    var marqueeStart by mutableStateOf<CanvasPoint?>(null)
+    var marqueeCurrent by mutableStateOf<CanvasPoint?>(null)
     var draftStroke by mutableStateOf<TabletopStroke?>(null)
     var strokeColor: String?
         get() = CanvasDrawPrefs.color
@@ -605,12 +608,14 @@ class CanvasState(
         if (tool != CanvasDrawTool.ERASE) {
             CanvasDrawPrefs.setLastTool(context, tool)
         }
-        drawTool = tool
+        if (drawTool != tool) drawTool = tool
+        drawPanMode = false
         draftStroke = null
     }
 
     fun exitDrawMode() {
         drawTool = CanvasDrawTool.SELECT
+        drawPanMode = false
         draftStroke = null
     }
 
@@ -980,6 +985,91 @@ class CanvasState(
             is CanvasSelection.Edge -> deleteEdge(current.id)
             CanvasSelection.None -> Unit
         }
+    }
+
+    fun selectAllNodes() {
+        if (locked) return
+        val ids = doc.visibleNodes.filter { it.kind?.isContent == true }.mapTo(mutableSetOf()) { it.id }
+        selection = nodeSelection(ids)
+    }
+
+    fun duplicateCurrentSelection() {
+        if (locked) return
+        when (val current = selection) {
+            is CanvasSelection.Node -> {
+                if (doc.node(current.id)?.kind?.isContent == true) duplicate(current.id)
+            }
+            is CanvasSelection.Nodes -> {
+                val created = mutableSetOf<String>()
+                val changed = apply { startDoc ->
+                    var cur = startDoc
+                    for (id in current.ids) {
+                        if (cur.node(id)?.kind?.isContent != true) continue
+                        val res = CanvasEdits.duplicate(cur, id) ?: continue
+                        cur = res.first
+                        created += res.second
+                    }
+                    cur
+                }
+                if (changed && created.isNotEmpty()) {
+                    selection = nodeSelection(created)
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    fun ungroupSelectedGroup() {
+        if (locked) return
+        val id = (selection as? CanvasSelection.Node)?.id ?: return
+        if (doc.node(id)?.kind != CanvasItemKind.GROUP) return
+        if (!apply { CanvasEdits.deleteGroupOnly(it, id) }) return
+        dropStaleSelection()
+        page.notify("已解组", "撤销") { undo() }
+    }
+
+    fun nudgeSelectedNodes(dx: Double, dy: Double) {
+        if (locked) return
+        val ids = when (val cur = selection) {
+            is CanvasSelection.Node -> listOf(cur.id)
+            is CanvasSelection.Nodes -> cur.ids.toList()
+            else -> emptyList()
+        }
+        if (ids.isEmpty()) return
+        userActed()
+        apply { CanvasEdits.move(it, ids, dx, dy) }
+    }
+
+    fun panBy(dx: Double, dy: Double) {
+        userActed()
+        commitView(CanvasGeometry.pan(currentTarget(), dx, dy))
+    }
+
+    fun editCurrentSelection() {
+        if (locked) return
+        val id = (selection as? CanvasSelection.Node)?.id ?: return
+        val k = doc.node(id)?.kind ?: return
+        if (k == CanvasItemKind.STICKY || k == CanvasItemKind.LABEL) {
+            beginEditing(id)
+        }
+    }
+
+    fun selectNodesInScreenRect(a: CanvasPoint, b: CanvasPoint, additive: Boolean = false) {
+        val ca = canvas(a)
+        val cb = canvas(b)
+        val minX = minOf(ca.x, cb.x)
+        val minY = minOf(ca.y, cb.y)
+        val rect = CanvasRect(minX, minY, maxOf(ca.x, cb.x) - minX, maxOf(ca.y, cb.y) - minY)
+        if (rect.w < 2.0 && rect.h < 2.0) return
+        val hitIds = doc.visibleNodes
+            .filter { it.kind?.isContent == true && it.frame.intersects(rect) }
+            .mapTo(mutableSetOf()) { it.id }
+        val base = if (!additive) emptySet() else when (val cur = selection) {
+            is CanvasSelection.Node -> if (doc.node(cur.id)?.kind?.isContent == true) setOf(cur.id) else emptySet()
+            is CanvasSelection.Nodes -> cur.ids
+            else -> emptySet()
+        }
+        selection = nodeSelection(base + hitIds)
     }
 
     internal fun requestGroupAction(id: String, action: CanvasGroupAction) {

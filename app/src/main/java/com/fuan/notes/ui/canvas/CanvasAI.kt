@@ -48,6 +48,7 @@ import com.fuan.notes.core.canvas.CanvasNode
 import com.fuan.notes.core.canvas.CanvasRect
 import com.fuan.notes.data.SoundPrefs
 import com.fuan.notes.data.ai.AiServices
+import com.fuan.notes.data.ai.CloudAiConsent
 import com.fuan.notes.data.ai.MicrophoneCapture
 import com.fuan.notes.data.ai.VaultVisionService
 import com.fuan.notes.data.ai.VoicePrefs
@@ -62,6 +63,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -259,17 +261,20 @@ class CanvasAiController(private val state: CanvasState, private val context: Co
             state.page.notify("在设置 → AI 服务中配置", null, null)
             return
         }
-        state.finishEditing()
-        state.panel = null
-        val r = ensureAgent()
-        agent?.updateIndex(repo.index)
-        microphoneDenied = !MicrophoneCapture.granted(context)
-        if (microphoneDenied && r.state == VoiceAgentRunner.State.IDLE) {
-            MicrophoneCapture.requestPermission(context)
-            state.page.notify("没有麦克风权限：在系统设置中打开", null, null)
-            return
+        CloudAiConsent.runWithConsent(context) {
+            if (disposed || !scope.isActive) return@runWithConsent
+            state.finishEditing()
+            state.panel = null
+            val r = ensureAgent()
+            agent?.updateIndex(repo.index)
+            microphoneDenied = !MicrophoneCapture.granted(context)
+            if (microphoneDenied && r.state == VoiceAgentRunner.State.IDLE) {
+                MicrophoneCapture.requestPermission(context)
+                state.page.notify("没有麦克风权限：在系统设置中打开", null, null)
+                return@runWithConsent
+            }
+            r.press(audio = { MicrophoneCapture.open(context) }, stopAudio = {})
         }
-        r.press(audio = { MicrophoneCapture.open(context) }, stopAudio = {})
     }
 
     /** 不经语音直接跑一句（自动化 `debug.fuan.canvas.say`）。 */
@@ -281,7 +286,7 @@ class CanvasAiController(private val state: CanvasState, private val context: Co
         return scope.launch { r.run(text) }
     }
 
-    /** 单行「指令胶囊」直接发送纯文本指令（仅需配置大模型 LLM）。 */
+    /** 单行「指令胶囊」或右侧快捷指令发送纯文本指令（仅需配置大模型 LLM）。 */
     fun runText(rawText: String): Job? {
         val text = rawText.trim()
         commandBarOpen = false
@@ -291,14 +296,19 @@ class CanvasAiController(private val state: CanvasState, private val context: Co
             state.page.notify("请在设置 → AI 服务中配置大模型", null, null)
             return null
         }
-        state.finishEditing()
-        state.panel = null
-        val r = ensureAgent()
-        agent?.updateIndex(repo.index)
-        return scope.launch {
-            events.emit(AgentEvent.Phase(AgentPhase.UNDERSTANDING))
-            r.run(text)
+        var job: Job? = null
+        CloudAiConsent.runWithConsent(context) {
+            if (disposed || !scope.isActive) return@runWithConsent
+            state.finishEditing()
+            state.panel = null
+            val r = ensureAgent()
+            agent?.updateIndex(repo.index)
+            job = scope.launch {
+                events.emit(AgentEvent.Phase(AgentPhase.UNDERSTANDING))
+                r.run(text)
+            }
         }
+        return job
     }
 
     fun openPhotoIntent(paths: List<String>, nodeIds: List<String> = emptyList()) {
@@ -376,9 +386,14 @@ class CanvasAiController(private val state: CanvasState, private val context: Co
     ): Job? {
         val validPaths = paths.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         if (validPaths.isEmpty() || userIntent.trim().isEmpty()) return null
-        return scope.launch {
-            runPhotoIntentAndRoute(paths = validPaths, nodeIds = nodeIds, userIntent = userIntent, onOpenSettings = onOpenSettings)
+        var job: Job? = null
+        CloudAiConsent.runWithConsent(context) {
+            if (disposed || !scope.isActive) return@runWithConsent
+            job = scope.launch {
+                runPhotoIntentAndRoute(paths = validPaths, nodeIds = nodeIds, userIntent = userIntent, onOpenSettings = onOpenSettings)
+            }
         }
+        return job
     }
 
     fun stop() {

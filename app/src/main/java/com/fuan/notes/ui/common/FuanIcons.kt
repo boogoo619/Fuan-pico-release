@@ -268,5 +268,15 @@ object FuanIcons {
         moveTo(11.4f, 17.1f); lineTo(12f, 17.6f); lineTo(12.6f, 17.1f)
     }
 
+    /** 抓手平移（四向十字平移箭头） */
+    val HandPan = icon("HandPan") {
+        moveTo(12f, 3f); lineTo(12f, 21f)
+        moveTo(3f, 12f); lineTo(21f, 12f)
+        moveTo(9.5f, 5.5f); lineTo(12f, 3f); lineTo(14.5f, 5.5f)
+        moveTo(9.5f, 18.5f); lineTo(12f, 21f); lineTo(14.5f, 18.5f)
+        moveTo(5.5f, 9.5f); lineTo(3f, 12f); lineTo(5.5f, 14.5f)
+        moveTo(18.5f, 9.5f); lineTo(21f, 12f); lineTo(18.5f, 14.5f)
+    }
+
     /** doc.text、photo、folder、magnifyingglass 等用 PicoIcons 自带的。 */
 }

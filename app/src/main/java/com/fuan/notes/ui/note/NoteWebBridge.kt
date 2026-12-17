@@ -108,6 +108,15 @@ sealed interface WebBridgeEvent {
         val newWindow: Boolean,
     ) : WebBridgeEvent
 
+    data class ContextMenu(
+        override val clientId: String,
+        val kind: String,
+        val target: String?,
+        val text: String?,
+        val xDp: Float,
+        val yDp: Float,
+    ) : WebBridgeEvent
+
     data class Tag(
         override val clientId: String,
         val tag: String,
@@ -152,6 +161,7 @@ sealed interface WebBridgeEvent {
 object NoteWebBridge {
 
     private val EXTERNAL_SCHEME = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*:")
+    private val ALLOWED_EXTERNAL_SCHEMES = setOf("https", "http", "mailto")
 
     fun buildStartScript(payload: WebStartPayload): String {
         val map = linkedMapOf<String, Any?>(
@@ -315,6 +325,17 @@ object NoteWebBridge {
                     newWindow = root["newWindow"] as? Boolean ?: false,
                 )
             }
+            "contextMenu" -> {
+                val kind = root["kind"] as? String ?: return null
+                WebBridgeEvent.ContextMenu(
+                    clientId = clientId,
+                    kind = kind,
+                    target = root["target"] as? String,
+                    text = root["text"] as? String,
+                    xDp = root["x"].asDouble()?.toFloat() ?: 0f,
+                    yDp = root["y"].asDouble()?.toFloat() ?: 0f,
+                )
+            }
             "tag" -> {
                 val tag = root["tag"] as? String ?: return null
                 WebBridgeEvent.Tag(clientId, tag)
@@ -424,7 +445,10 @@ object NoteWebBridge {
         return out.sorted()
     }
 
-    fun isExternalUrl(target: String): Boolean = EXTERNAL_SCHEME.containsMatchIn(target)
+    fun isExternalUrl(target: String): Boolean = EXTERNAL_SCHEME.containsMatchIn(target.trim())
+
+    fun isAllowedExternalScheme(scheme: String?): Boolean =
+        scheme?.lowercase() in ALLOWED_EXTERNAL_SCHEMES
 
     /** 拆分内部链接目标中的 `笔记#标题`，并做 URL 解码。 */
     fun parseInternalLinkTarget(rawTarget: String): Pair<String, String?> {

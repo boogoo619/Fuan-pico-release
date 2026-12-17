@@ -111,6 +111,7 @@ class TabletopState(
         private set
 
     var toolMode by mutableStateOf(CanvasDrawTool.SELECT)
+    var drawPanMode by mutableStateOf(false)
     var strokeColor: String?
         get() = CanvasDrawPrefs.color
         set(value) { CanvasDrawPrefs.setColor(null, value) }
@@ -276,6 +277,7 @@ class TabletopState(
                         cancelLiveGestures()
                         cancelEditNode()
                         toolMode = CanvasDrawTool.SELECT
+                        drawPanMode = false
                         draftStroke = null
                     }
                 }
@@ -518,6 +520,14 @@ class TabletopState(
         }
     }
 
+    fun moveSelectedBy(dxCanvas: Double, dzCanvas: Double): Boolean {
+        if (aiLocked || !dxCanvas.isFinite() || !dzCanvas.isFinite()) return false
+        if (dxCanvas == 0.0 && dzCanvas == 0.0) return false
+        val ids = CanvasEdits.dragSet(doc, selectedNodeIds)
+        if (ids.isEmpty()) return false
+        return document.edit { d -> CanvasEdits.move(d, ids, dxCanvas, dzCanvas) }
+    }
+
     fun resetSelectedYaw(): Boolean {
         if (aiLocked) return false
         val targets = selectedNodeIds.filter { id ->
@@ -738,11 +748,23 @@ class TabletopState(
     fun addAiPlaceholder(
         prompt: String,
         color: String? = "5",
+        status: String = TabletopModelSpec.STATUS_PLACEHOLDER,
+        channel: String? = null,
+        preset: String? = null,
     ): String? {
         if (aiLocked) return null
         val visible = visibleDeckCanvasRect()
         val id = document.editWith { d ->
-            TabletopEdits.addAiPlaceholderModel(d, prompt, view.center, color = color, visible = visible)
+            TabletopEdits.addAiPlaceholderModel(
+                doc = d,
+                prompt = prompt,
+                center = view.center,
+                color = color,
+                visible = visible,
+                status = status,
+                channel = channel,
+                preset = preset,
+            )
         } ?: return null
         rawSelectedNodeIds = setOf(id)
         return id

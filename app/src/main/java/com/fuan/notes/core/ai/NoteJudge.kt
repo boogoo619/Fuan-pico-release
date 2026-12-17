@@ -41,10 +41,12 @@ object JevRequests {
         note: JudgeInput,
         intent: String,
         endpoint: String = AiDefaults.JUDGE_ENDPOINT,
+        model: String = AiDefaults.JUDGE_MODEL,
     ): AiRequest = request(
         key, note,
         jobj("related" to jobj("type" to "noul", "instructions" to "这篇笔记是否与用户想找的内容相关？用户想找：$intent")),
         endpoint,
+        model,
     )
 
     fun classify(
@@ -52,17 +54,18 @@ object JevRequests {
         note: JudgeInput,
         categories: List<String>,
         endpoint: String = AiDefaults.JUDGE_ENDPOINT,
+        model: String = AiDefaults.JUDGE_MODEL,
     ): AiRequest {
         val criteria = LinkedHashMap<String, Any?>()
         for (c in categories) criteria[c] = if (c == JudgeTuning.OTHER_CATEGORY) "与以上各类都不相符" else "笔记的主要内容属于「$c」"
-        return request(key, note, jobj("cat" to jobj("type" to "choice", "instructions" to "这篇笔记属于哪一类？", "criteria" to criteria)), endpoint)
+        return request(key, note, jobj("cat" to jobj("type" to "choice", "instructions" to "这篇笔记属于哪一类？", "criteria" to criteria)), endpoint, model)
     }
 
-    private fun request(key: String, note: JudgeInput, questions: Any?, endpoint: String): AiRequest {
+    private fun request(key: String, note: JudgeInput, questions: Any?, endpoint: String, model: String = AiDefaults.JUDGE_MODEL): AiRequest {
         val k = AiConfig.cleanedKey(key)
         if (k.isEmpty()) throw AgentError.NotConfigured
         val body = jobj(
-            "model" to AiDefaults.JUDGE_MODEL,
+            "model" to model.trim().ifEmpty { AiDefaults.JUDGE_MODEL },
             "state" to jobj("title" to note.title, "content" to note.content),
             "questions" to questions,
         )
@@ -95,6 +98,7 @@ class JevJudge(
     private val http: AiHttp = OkHttpAiHttp(),
     private val gate: ConcurrencyGate = ConcurrencyGate(JudgeTuning.CONCURRENCY),
     private val endpoint: String = AiDefaults.JUDGE_ENDPOINT,
+    private val model: String = AiDefaults.JUDGE_MODEL,
 ) : NoteJudge {
     constructor(
         config: AiConfig,
@@ -105,13 +109,14 @@ class JevJudge(
         http = http,
         gate = gate,
         endpoint = config.effectiveJudgeEndpoint() ?: AiDefaults.JUDGE_ENDPOINT,
+        model = config.effectiveJudgeModel().ifEmpty { AiDefaults.JUDGE_MODEL },
     )
 
     override suspend fun relevance(note: JudgeInput, intent: String): Double =
-        JevRequests.parseRelevance(send(JevRequests.relevance(key, note, intent, endpoint)))
+        JevRequests.parseRelevance(send(JevRequests.relevance(key, note, intent, endpoint, model)))
 
     override suspend fun classify(note: JudgeInput, categories: List<String>): JudgeChoice =
-        JevRequests.parseChoice(send(JevRequests.classify(key, note, categories, endpoint)), categories)
+        JevRequests.parseChoice(send(JevRequests.classify(key, note, categories, endpoint, model)), categories)
 
     private suspend fun send(req: AiRequest): String = gate.run { Deadline.run(JudgeTuning.TIMEOUT) { sendWithRetry(req) } }
 

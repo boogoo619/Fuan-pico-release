@@ -209,3 +209,62 @@ class CameraPinchShutterController(
         }
     }
 }
+
+/**
+ * 相机盲拍右手 Trigger（R-Trigger）仲裁器：
+ * 与 [CameraPinchShutterController] 对齐的 90 ms 面板按下仲裁窗 + 冷却抑制，
+ * 确保射线点击快门栏/缩略图或预览卡 UI 时不会触发双连拍或误拍。
+ */
+class CameraControllerTriggerArbiter(
+    private val arbitrationDelaySec: Double = 0.09,
+    private val panelCooldownSec: Double = 0.35,
+    private val triggerCooldownSec: Double = 0.55,
+) {
+    private var wasPressed = false
+    private var pendingStartSec: Double? = null
+    private var panelPointerActive = false
+    private var panelCooldownUntilSec = -1.0
+    private var cooldownUntilSec = -1.0
+
+    fun onPanelPointerEvent(nowSec: Double, active: Boolean) {
+        panelPointerActive = active
+        panelCooldownUntilSec = max(panelCooldownUntilSec, nowSec + panelCooldownSec)
+        pendingStartSec = null
+    }
+
+    fun onUiButtonAction(nowSec: Double) {
+        panelCooldownUntilSec = max(panelCooldownUntilSec, nowSec + panelCooldownSec)
+        pendingStartSec = null
+    }
+
+    fun reset() {
+        wasPressed = false
+        pendingStartSec = null
+        panelPointerActive = false
+        panelCooldownUntilSec = -1.0
+        cooldownUntilSec = -1.0
+    }
+
+    fun update(nowSec: Double, triggerPressed: Boolean, blocked: Boolean): Boolean {
+        val suppressed = blocked || panelPointerActive || nowSec < panelCooldownUntilSec
+        val rising = !wasPressed && triggerPressed
+        wasPressed = triggerPressed
+
+        if (suppressed) {
+            pendingStartSec = null
+            return false
+        }
+
+        if (rising && pendingStartSec == null && nowSec >= cooldownUntilSec) {
+            pendingStartSec = nowSec
+        }
+
+        val pending = pendingStartSec
+        if (pending != null && (nowSec - pending) >= arbitrationDelaySec && nowSec >= cooldownUntilSec) {
+            pendingStartSec = null
+            cooldownUntilSec = nowSec + triggerCooldownSec
+            return true
+        }
+        return false
+    }
+}

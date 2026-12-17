@@ -45,11 +45,14 @@ import com.fuan.notes.core.starfield.StarTagFloat
 import com.fuan.notes.core.starfield.V3
 import com.fuan.notes.core.vault.VaultIndex
 import com.fuan.notes.core.vault.VaultPaths
+import com.fuan.notes.ui.theme.FuanColors
 import com.pico.spatial.core.ecs.Entity
 import com.pico.spatial.ui.design.Button
 import com.pico.spatial.ui.design.ButtonDefaults
 import com.pico.spatial.ui.design.Icon
 import com.pico.spatial.ui.design.Text
+import com.pico.spatial.ui.foundation.vibrant.Vibrant
+import com.pico.spatial.ui.foundation.vibrant.vibrantEffect
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
@@ -288,8 +291,13 @@ fun StarPreviewView(card: StarPreviewCard) {
                 ) { Text("取消") }
                 Button(
                     onClick = { card.answer(true) },
-                    colors = ButtonDefaults.buttonColors(containerColor = StarChrome.accentLink, contentColor = StarChrome.micIdleContent),
-                    modifier = Modifier.semantics { contentDescription = if (m is StarPreviewModel.Note) "预览卡 创建" else "预览卡 确认" },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = FuanColors.PrimaryActionFill,
+                        contentColor = FuanColors.OnPrimaryAction,
+                    ),
+                    modifier = Modifier
+                        .vibrantEffect(Vibrant.None)
+                        .semantics { contentDescription = if (m is StarPreviewModel.Note) "预览卡 创建" else "预览卡 确认" },
                 ) { Text(if (m is StarPreviewModel.Note) "创建" else "确认") }
             }
         }

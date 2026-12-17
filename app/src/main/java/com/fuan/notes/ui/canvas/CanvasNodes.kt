@@ -39,6 +39,13 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -75,6 +82,7 @@ import com.fuan.notes.core.markdown.MarkdownRender
 import com.fuan.notes.core.vault.VaultPaths
 import com.fuan.notes.data.stereo.StereoDisplayCache
 import com.fuan.notes.ui.common.loadBitmap
+import com.fuan.notes.ui.theme.FuanColors
 import com.pico.spatial.ui.design.Button
 import com.pico.spatial.ui.design.ButtonDefaults
 import com.pico.spatial.ui.design.Icon
@@ -111,7 +119,7 @@ object CanvasPalette {
     val stickyInk = Color(CanvasContrast.STICKY_INK)
 
     /** 便签上的双链：深蓝，在所有便签底上都清楚。 */
-    val stickyLink = Color(0xFF1A4DBF)
+    val stickyLink = FuanColors.StickyLink
 
     fun warning(tone: CanvasTone) = Color(CanvasContrast.warning(tone))
 
@@ -130,7 +138,7 @@ object CanvasPalette {
     fun cardFill(tone: CanvasTone) = if (tone == CanvasTone.LIGHT) Color.White else Color.White.copy(alpha = 0.10f)
 
     /** 连线标注的底。 */
-    fun labelFill(tone: CanvasTone) = if (tone == CanvasTone.LIGHT) Color.White.copy(alpha = 0.92f) else Color(0xE62C2C2E)
+    fun labelFill(tone: CanvasTone) = if (tone == CanvasTone.LIGHT) Color.White.copy(alpha = 0.92f) else FuanColors.DarkFloatingSurface.copy(alpha = 0.90f)
 }
 
 /** 简化显示的档位（canvas.md「视图」，初值）。 */
@@ -218,7 +226,7 @@ private fun CanvasTextNode(state: CanvasState, node: CanvasNode, kind: CanvasIte
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding((6 * badgeScale).dp)
-                    .background(Color(0xC812141A), badgeShape)
+                    .background(FuanColors.MediaBadgeBg, badgeShape)
                     .border(1.dp, Color.White.copy(alpha = 0.24f), badgeShape)
                     .padding(horizontal = (6 * badgeScale).dp, vertical = (2 * badgeScale).dp)
                     .semantics { contentDescription = "3D 模型" },
@@ -281,7 +289,7 @@ private fun renderInline(text: String, linkColor: Color): Pair<AnnotatedString, 
                     InlineKind.ITALIC -> SpanStyle(fontStyle = FontStyle.Italic)
                     InlineKind.STRIKE -> SpanStyle(textDecoration = TextDecoration.LineThrough)
                     InlineKind.CODE -> SpanStyle(fontFamily = FontFamily.Monospace)
-                    InlineKind.HIGHLIGHT -> SpanStyle(background = Color(0x66FFD54F))
+                    InlineKind.HIGHLIGHT -> SpanStyle(background = FuanColors.HighlightFill)
                     InlineKind.WIKILINK, InlineKind.WIKILINK_UNRESOLVED, InlineKind.LINK ->
                         SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)
                     else -> null
@@ -314,6 +322,22 @@ private fun TextEditor(state: CanvasState, id: String, style: TextStyle, color: 
             .fillMaxWidth()
             .onGloballyPositioned { placed = true }
             .focusRequester(focus)
+            .onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                val composing = state.editingValue.composition != null
+                when {
+                    event.key == Key.Escape && !composing -> {
+                        state.finishEditing()
+                        true
+                    }
+                    (event.key == Key.Enter || event.key == Key.NumPadEnter) &&
+                        (event.isCtrlPressed || event.isMetaPressed) && !composing -> {
+                        state.finishEditing()
+                        true
+                    }
+                    else -> false
+                }
+            }
             .onFocusChanged {
                 // 键盘收起、焦点去了别处也算结束编辑
                 focused = it.isFocused
@@ -473,7 +497,7 @@ private fun CanvasImageCard(state: CanvasState, node: CanvasNode) {
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding((8 * badgeScale).dp)
-                        .background(Color(0xB812141A), badgeShape)
+                        .background(FuanColors.MediaBadgeBg, badgeShape)
                         .border(1.dp, Color.White.copy(alpha = 0.22f), badgeShape)
                         .padding(horizontal = (7 * badgeScale).dp, vertical = (2.5 * badgeScale).dp),
                 )

@@ -227,4 +227,14 @@ class CanvasDocument internal constructor(path: String, doc: CanvasDoc) {
         onChanged(this)
         return true
     }
+
+    /** 后台静默更新单个节点状态（如 AI 3D 生成回写 taskId 或升级 `.glb`），不额外压入撤销步。 */
+    internal fun replaceSilent(change: (CanvasDoc) -> CanvasDoc): Boolean {
+        val next = change(doc)
+        if (next == doc) return false
+        doc = next
+        revision++
+        onChanged(this)
+        return true
+    }
 }

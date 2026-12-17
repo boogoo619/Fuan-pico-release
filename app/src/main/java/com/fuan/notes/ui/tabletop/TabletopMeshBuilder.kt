@@ -20,6 +20,7 @@ import com.fuan.notes.core.canvas.TabletopStrokeKind
 import com.fuan.notes.core.canvas.TabletopView
 import com.fuan.notes.core.canvas.tabletopElevation
 import com.fuan.notes.core.canvas.tabletopVisibleEdges
+import com.fuan.notes.ui.theme.FuanColors
 import com.pico.spatial.core.ecs.BoundingBox
 import com.pico.spatial.core.ecs.resource.BlendingMode
 import com.pico.spatial.core.ecs.resource.MaterialCullingMode
@@ -288,7 +289,7 @@ class TabletopMeshResources {
  */
 object TabletopMeshBuilder {
 
-    private const val COLOR_ACCENT_BLUE = 0xFF0A84FF.toInt()
+    private const val COLOR_ACCENT_BLUE = FuanColors.PRIMARY_ACTION_ARGB
 
     // —— 卡片材质工厂 ——
 

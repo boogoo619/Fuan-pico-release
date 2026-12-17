@@ -73,6 +73,7 @@ class PageState(
     val windowTheme: () -> NoteTheme = { repo.settings.theme },
 ) {
     private val nav = NavHistory()
+    private var disposed = false
 
     var currentPath: String? by mutableStateOf(null)
         private set
@@ -126,6 +127,7 @@ class PageState(
 
     /** 在本标签里打开文件。发起新建笔记等操作时可以指定进入编辑。 */
     fun open(path: String, heading: String? = null, editNote: Boolean = false, sourceOffset: ((String) -> Int?)? = null) {
+        if (disposed) return
         when (FileKind.of(path)) {
             FileKind.NOTE, FileKind.CANVAS -> {
                 dismissTransientViewer()
@@ -169,6 +171,7 @@ class PageState(
     }
 
     private fun show(path: String?, heading: String?, editNote: Boolean = false, sourceOffset: ((String) -> Int?)? = null) {
+        if (disposed) return
         dismissTransientViewer()
         canBack = nav.canBack
         canForward = nav.canForward
@@ -197,7 +200,7 @@ class PageState(
         if (path == null || FileKind.of(path) != FileKind.NOTE) return
         scope.launch {
             val doc = repo.open(path)
-            if (currentPath != path) {
+            if (disposed || currentPath != path) {
                 doc?.let(repo::release)
                 return@launch
             }
@@ -227,15 +230,17 @@ class PageState(
             val doc = try {
                 repo.openCanvas(path)
             } catch (e: CanvasFormatException) {
-                if (currentPath == path) canvasError = e.message
+                if (!disposed && currentPath == path) canvasError = e.message
                 return@launch
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (currentPath == path) canvasError = if (e is IllegalStateException) e.message else "画布文件格式有误，无法打开"
+                if (!disposed && currentPath == path) {
+                    canvasError = if (e is IllegalStateException) e.message else "画布文件格式有误，无法打开"
+                }
                 return@launch
             }
-            if (currentPath != path || canvas != null) {
+            if (disposed || currentPath != path || canvas != null) {
                 repo.releaseCanvas(doc)
                 return@launch
             }
@@ -395,8 +400,11 @@ class PageState(
     fun outline() = editor?.doc?.text?.let { MarkdownScanner.scan(it).headings }.orEmpty()
 
     fun dispose() {
+        disposed = true
+        currentPath = null
         pendingNoteDeparture = null
         noteError = null
+        canvasError = null
         editor?.let { it.ai?.dispose(); repo.release(it.doc) }
         editor = null
         canvas?.dispose()

@@ -16,6 +16,7 @@ import java.util.concurrent.atomic.AtomicReference
 /** 语音按钮背后能跑一句话的 AI（星图的 [StarAgent]、画布的 [CanvasAgent]）。 */
 interface VoiceAgent {
     suspend fun run(utterance: String): AgentOutcome
+    suspend fun run(utterance: String, excludeOnboarding: Boolean): AgentOutcome = run(utterance)
     fun stop()
     suspend fun reset()
 }
@@ -76,7 +77,7 @@ class VoiceAgentRunner(
     }
 
     /** 不经语音直接跑一句并返回执行结果（剧本模式、调试、照片意图路由）。 */
-    suspend fun runAndReturn(text: String): AgentOutcome {
+    suspend fun runAndReturn(text: String, excludeOnboarding: Boolean = false): AgentOutcome {
         stop()
         val gen = synchronized(lock) {
             generation++
@@ -84,15 +85,15 @@ class VoiceAgentRunner(
             generation
         }
         return try {
-            agent.run(text)
+            agent.run(text, excludeOnboarding)
         } finally {
             synchronized(lock) { if (generation == gen) setState(State.IDLE) }
         }
     }
 
     /** 不经语音直接跑一句（剧本模式、调试、自动化）。 */
-    suspend fun run(text: String) {
-        runAndReturn(text)
+    suspend fun run(text: String, excludeOnboarding: Boolean = false) {
+        runAndReturn(text, excludeOnboarding)
     }
 
     /** 停止：放弃录音 / 识别，或中断 Agent。 */

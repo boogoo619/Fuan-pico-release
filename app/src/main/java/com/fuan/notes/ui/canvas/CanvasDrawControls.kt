@@ -95,6 +95,8 @@ internal fun CanvasDrawingToolbar(
     hasStrokes: Boolean,
     canUndo: Boolean,
     canRedo: Boolean,
+    panMode: Boolean = false,
+    onTogglePanMode: (() -> Unit)? = null,
     onSelectTool: (CanvasDrawTool) -> Unit,
     onSelectColor: (String?) -> Unit,
     onSelectWidth: (Double) -> Unit,
@@ -128,10 +130,10 @@ internal fun CanvasDrawingToolbar(
         horizontalArrangement = Arrangement.spacedBy(FloatingToolbarTokens.IslandGap),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // 左岛：绘制工具 + 颜色 / 笔触 + 撤销 / 重做
+        // 左岛：绘制工具 + 临时抓手平移 + 颜色 / 笔触 + 撤销 / 重做
         FloatingToolbarIsland(barPalette) {
             for (option in toolOptions) {
-                val isSelected = tool == option
+                val isSelected = !panMode && tool == option
                 val container = if (isSelected) barPalette.activePillFill else Color.Transparent
                 val content = when {
                     !editable -> barPalette.disabled
@@ -157,6 +159,36 @@ internal fun CanvasDrawingToolbar(
                         contentDescription = null,
                         modifier = Modifier.size(FloatingToolbarTokens.IconSize),
                         tint = content,
+                    )
+                }
+            }
+
+            if (onTogglePanMode != null) {
+                val panContainer = if (panMode) barPalette.activePillFill else Color.Transparent
+                val panContent = when {
+                    !editable -> barPalette.disabled
+                    panMode -> barPalette.activePillContent
+                    else -> barPalette.primary
+                }
+                IconButton(
+                    onClick = {
+                        openPopover = null
+                        onTogglePanMode()
+                    },
+                    enabled = editable,
+                    size = IconButtonDefaults.iconButtonSize(FloatingToolbarTokens.ActionHeight),
+                    shape = CircleShape,
+                    colors = IconButtonDefaults.iconButtonColors(containerColor = panContainer, contentColor = panContent),
+                    modifier = Modifier.semantics {
+                        contentDescription = "抓手平移"
+                        selected = panMode
+                    },
+                ) {
+                    Icon(
+                        FuanIcons.HandPan,
+                        contentDescription = null,
+                        modifier = Modifier.size(FloatingToolbarTokens.IconSize),
+                        tint = panContent,
                     )
                 }
             }

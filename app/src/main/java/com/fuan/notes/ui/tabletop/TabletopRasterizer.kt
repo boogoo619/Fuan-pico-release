@@ -38,6 +38,7 @@ import com.fuan.notes.core.markdown.MarkdownRender
 import com.fuan.notes.core.markdown.MdBlock
 import com.fuan.notes.core.settings.CanvasTheme
 import com.fuan.notes.core.vault.VaultPaths
+import com.fuan.notes.ui.theme.FuanColors
 import com.pico.spatial.core.ecs.resource.TextureColorSpace
 import com.pico.spatial.core.ecs.resource.TextureCreateOption
 import com.pico.spatial.core.ecs.resource.TextureResource
@@ -64,11 +65,11 @@ object TabletopRasterizer {
     const val MAX_TEXTURE_SIDE = 1024
     const val MIN_TEXTURE_SIDE = 32
 
-    private const val COLOR_INTERACTION_BLUE = 0xFF0A84FF.toInt()
-    private const val COLOR_STICKY_LINK = 0xFF1A4DBF.toInt()
-    private const val COLOR_HIGHLIGHT_BG = 0x66FFD54F
-    private const val COLOR_STEREO_BADGE_BG = 0xB812141A.toInt()
-    private const val COLOR_AI_ACCENT = 0xFF4FD1E5.toInt()
+    private const val COLOR_INTERACTION_BLUE = FuanColors.PRIMARY_ACTION_ARGB
+    private const val COLOR_STICKY_LINK = FuanColors.STICKY_LINK_ARGB
+    private const val COLOR_HIGHLIGHT_BG = FuanColors.HIGHLIGHT_FILL_ARGB
+    private const val COLOR_STEREO_BADGE_BG = FuanColors.MEDIA_BADGE_ARGB
+    private const val COLOR_AI_ACCENT = FuanColors.AI_ACCENT_DARK_ARGB
 
     /**
      * 按画布 dp 尺寸计算离屏位图像素尺寸：约 `2 px / dp`，最长边钳制在 `1024 px` 并保持纵横比。
@@ -695,6 +696,9 @@ object TabletopRasterizer {
     fun rasterizeAiPlaceholderPlaque(
         prompt: String,
         tone: CanvasTone,
+        status: String? = null,
+        progress: Int? = null,
+        error: String? = null,
     ): Bitmap {
         val w = 440
         val h = 156
@@ -702,31 +706,46 @@ object TabletopRasterizer {
         val canvas = Canvas(bmp)
         canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
 
+        val isFailed = status == com.fuan.notes.core.canvas.TabletopModelSpec.STATUS_FAILED
+        val isGenerating = status == com.fuan.notes.core.canvas.TabletopModelSpec.STATUS_GENERATING
+        val accentColor = if (isFailed) FuanColors.DANGER_CONTROL_ARGB else COLOR_AI_ACCENT
+
         val rect = RectF(4f, 4f, w - 4f, h - 4f)
         val radius = 24f
         val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = if (tone == CanvasTone.LIGHT) 0xF0F4F8FB.toInt() else 0xE018222D.toInt()
         }
         val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = COLOR_AI_ACCENT
+            color = accentColor
             style = Paint.Style.STROKE
             strokeWidth = 3f
         }
         canvas.drawRoundRect(rect, radius, radius, bg)
         canvas.drawRoundRect(rect, radius, radius, border)
 
+        val badgeTitle = when {
+            isFailed -> "AI 3D 生成失败"
+            isGenerating -> {
+                val pct = (progress ?: 0).coerceIn(0, 100)
+                if (pct > 0) "AI 3D 生成中 · $pct%" else "AI 3D 排队中…"
+            }
+            else -> "AI 3D 模型"
+        }
         val badgePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = COLOR_AI_ACCENT
+            color = accentColor
             textSize = 24f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             textAlign = Paint.Align.CENTER
         }
-        canvas.drawText("AI 3D 占位", w * 0.5f, 44f, badgePaint)
+        canvas.drawText(badgeTitle, w * 0.5f, 44f, badgePaint)
 
-        val bodyText = prompt.ifBlank { "等待接入 3D 生成模型" }
+        val bodyText = when {
+            isFailed && !error.isNullOrBlank() -> "${prompt.ifBlank { "AI 3D 模型" }}\n$error"
+            else -> prompt.ifBlank { "选中后可重试生成" }
+        }
         val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = CanvasContrast.ink(tone)
-            textSize = 26f
+            textSize = if (isFailed && !error.isNullOrBlank()) 22f else 26f
         }
         val layout = StaticLayout.Builder.obtain(bodyText, 0, bodyText.length, bodyPaint, w - 44)
             .setAlignment(Layout.Alignment.ALIGN_CENTER)

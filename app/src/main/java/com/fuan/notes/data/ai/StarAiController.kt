@@ -18,6 +18,7 @@ import com.fuan.notes.core.ai.SpeechHotwords
 import com.fuan.notes.core.ai.SpeechSession
 import com.fuan.notes.core.ai.StarAgent
 import com.fuan.notes.core.ai.StarMapActions
+import com.fuan.notes.core.ai.StarQuickPrompts
 import com.fuan.notes.core.ai.StarScript
 import com.fuan.notes.core.ai.StarScriptPlayer
 import com.fuan.notes.core.ai.TagChange
@@ -148,28 +149,46 @@ class StarAiController(
     /** 固定使用发起操作的卡片路径，多卡并排时也能指定正确的来源。 */
     fun exploreRelated(path: String) {
         if (isAvailable && !isBusy) {
-            run("阅读笔记《$path》，搜索与它有共同线索的其他笔记，点亮结果，挑选最相关的 3 至 5 篇聚为一组放到我面前，相关笔记不足时按实际数量展示。")
+            run(StarQuickPrompts.exploreRelated(path), excludeOnboarding = true)
         }
     }
 
-    fun findCommonTheme() {
-        if (!isAvailable || isBusy) return
-        val recent = repo.index.recentNotes(5)
-        if (recent.size < 2) return
-        val paths = recent.joinToString("、") { "《${it.path}》" }
-        run("读一读我最近修改的笔记：$paths。找出有共同主题的几篇，用这个主题命名，聚成一组放到我面前。只做阅读和展示。")
-    }
-
-    fun composeFrom(path: String) {
+    fun inspireFollowUp(path: String) {
         if (isAvailable && !isBusy) {
-            run("以《$path》为主要来源，查找并阅读相关笔记，合成一篇有来源双链的新笔记，先给我预览。")
+            run(StarQuickPrompts.inspireFollowUp(path), excludeOnboarding = true)
         }
+    }
+
+    fun buildContextCanvas(path: String) {
+        if (isAvailable && !isBusy) {
+            run(StarQuickPrompts.buildContextCanvas(path), excludeOnboarding = true)
+        }
+    }
+
+    fun summarizeRecentFocus() {
+        if (!isAvailable || isBusy) return
+        StarQuickPrompts.summarizeRecentFocus(repo.index)?.let { run(it, excludeOnboarding = true) }
+    }
+
+    fun findTodosAndPlans() {
+        if (!isAvailable || isBusy) return
+        StarQuickPrompts.findTodosAndPlans(repo.index)?.let { run(it, excludeOnboarding = true) }
+    }
+
+    fun discoverHiddenLinks(selectedPath: String? = null) {
+        if (!isAvailable || isBusy) return
+        StarQuickPrompts.discoverHiddenLinks(repo.index, selectedPath)?.let { run(it, excludeOnboarding = true) }
+    }
+
+    fun sparkCrossDomainIdea() {
+        if (!isAvailable || isBusy) return
+        StarQuickPrompts.sparkCrossDomainIdea(repo.index)?.let { run(it, excludeOnboarding = true) }
     }
 
     /** 与语音共用同一个星图会话。 */
-    fun run(text: String) {
+    fun run(text: String, excludeOnboarding: Boolean = false) {
         stopScript()
-        scope.launch { runner.run(text) }
+        scope.launch { runner.run(text, excludeOnboarding) }
     }
 
     /** 停止 AI / 剧本（已完成的动画保留，未确认的预览卡由星图收起）。 */

@@ -1,6 +1,8 @@
 package com.fuan.notes.ui.note
 
 import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
@@ -20,9 +22,21 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -33,11 +47,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebViewAssetLoader
 import com.fuan.notes.core.markdown.MarkdownScanner
@@ -51,6 +72,14 @@ import com.fuan.notes.data.VaultRepository
 import com.fuan.notes.data.stereo.StereoDisplayCache
 import com.fuan.notes.ui.page.PageDialog
 import com.fuan.notes.ui.page.PageState
+import com.pico.spatial.ui.design.LocalDisableAlpha
+import com.pico.spatial.ui.design.PicoTheme
+import com.pico.spatial.ui.design.Text
+import com.pico.spatial.ui.design.windows.SpatialPopup
+import com.pico.spatial.ui.design.windows.popup.HorizontalPlacement
+import com.pico.spatial.ui.design.windows.popup.VerticalPlacement
+import com.pico.spatial.ui.design.windows.rememberSpatialPopupPositionProvider
+import com.pico.spatial.ui.foundation.hover.spatialHoverEffect
 import com.pico.spatial.ui.foundation.vibrant.Vibrant
 import com.pico.spatial.ui.foundation.vibrant.vibrantEffect
 import kotlinx.coroutines.Dispatchers
@@ -71,6 +100,14 @@ private class FrozenSizeHolder {
     var width: Int = 0
     var height: Int = 0
 }
+
+private data class WebContextMenuState(
+    val kind: String,
+    val target: String?,
+    val text: String?,
+    val xDp: Float,
+    val yDp: Float,
+)
 
 /**
  * 约束 [NoteWebViewHost] 的 Compose 副作用销毁与 `AndroidView(onRelease)` 释放时序，
@@ -143,6 +180,7 @@ fun NoteWebViewHost(
     modifier: Modifier = Modifier,
     hiddenForResize: Boolean = false,
     interactionLocked: Boolean = false,
+    onEscape: (() -> Unit)? = null,
     onUserInteract: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
@@ -204,8 +242,15 @@ fun NoteWebViewHost(
 
     val currentFontCallback = rememberUpdatedState(onChangeFontSize)
     val currentPlayTaskDone = rememberUpdatedState(playTaskDone)
+    val currentOnEscape = rememberUpdatedState(onEscape)
     val currentOnUserInteract = rememberUpdatedState(onUserInteract)
     val renderedClientId = remember(repo) { mutableStateOf<String?>(null) }
+    var contextMenuState by remember { mutableStateOf<WebContextMenuState?>(null) }
+    LaunchedEffect(ctrl?.clientId, interactionLocked, hiddenForResize) {
+        if (interactionLocked || hiddenForResize || ctrl == null) {
+            contextMenuState = null
+        }
+    }
 
     val host = remember(repo) {
         NoteWebViewBridgeController(
@@ -216,6 +261,14 @@ fun NoteWebViewHost(
             initialInteractionLocked = interactionLocked,
             onChangeFontSize = { delta -> currentFontCallback.value(delta) },
             onTaskDone = { currentPlayTaskDone.value() },
+            onEscape = {
+                if (contextMenuState != null) {
+                    contextMenuState = null
+                } else {
+                    currentOnEscape.value?.invoke()
+                }
+            },
+            onContextMenu = { menu -> contextMenuState = menu },
             onUserInteract = { currentOnUserInteract.value?.invoke() },
             onRenderedClientIdChange = { id -> renderedClientId.value = id },
         )
@@ -272,11 +325,13 @@ fun NoteWebViewHost(
     }
 
     val hasActiveNote = page != null && ctrl != null
+    val canFocus = hasActiveNote && !interactionLocked
     val waitingForRender = hasActiveNote && renderedClientId.value != ctrl?.clientId
     val hideWebView = !hasActiveNote || visuallyHidden || waitingForRender
 
     val lastSize = remember(host) { FrozenSizeHolder() }
-    Box(
+    val chromePalette = WindowChromePalette.of(display.theme)
+    BoxWithConstraints(
         modifier
             .fillMaxSize()
             .vibrantEffect(Vibrant.None)
@@ -310,10 +365,9 @@ fun NoteWebViewHost(
                         visibility = if (hasActiveNote) View.VISIBLE else View.INVISIBLE
                         alpha = if (hideWebView) 0f else 1f
                         setBackgroundColor(if (hasActiveNote) bgColor else 0x00000000)
-                        if (!hasActiveNote) {
-                            isFocusable = false
-                            isFocusableInTouchMode = false
-                        }
+                        if (!canFocus && hasFocus()) clearFocus()
+                        isFocusable = canFocus
+                        isFocusableInTouchMode = canFocus
                     }
                 },
                 update = { wv ->
@@ -321,17 +375,101 @@ fun NoteWebViewHost(
                     wv.visibility = if (hasActiveNote) View.VISIBLE else View.INVISIBLE
                     wv.alpha = if (hideWebView) 0f else 1f
                     wv.setBackgroundColor(if (hasActiveNote) bgColor else 0x00000000)
-                    if (!hasActiveNote) {
-                        if (wv.hasFocus()) wv.clearFocus()
-                        wv.isFocusable = false
-                        wv.isFocusableInTouchMode = false
-                    }
+                    if (!canFocus && wv.hasFocus()) wv.clearFocus()
+                    wv.isFocusable = canFocus
+                    wv.isFocusableInTouchMode = canFocus
                 },
                 onRelease = { wv ->
                     host.releaseWebView(wv)
                 },
             )
         }
+        val activeMenu = contextMenuState
+        if (activeMenu != null && page != null && ctrl != null && !hideWebView) {
+            val anchorX = activeMenu.xDp.dp.coerceIn(8.dp, (maxWidth - 180.dp).coerceAtLeast(8.dp))
+            val anchorY = activeMenu.yDp.dp.coerceIn(8.dp, (maxHeight - 160.dp).coerceAtLeast(8.dp))
+            val popupRadius = 16.dp
+            val popupShape = RoundedCornerShape(popupRadius)
+            Box(Modifier.offset(x = anchorX, y = anchorY).size(1.dp)) {
+                SpatialPopup(
+                    onDismissRequest = { contextMenuState = null },
+                    popupPositionProvider = rememberSpatialPopupPositionProvider(
+                        HorizontalPlacement.alignStart(),
+                        VerticalPlacement.below(4.dp),
+                    ),
+                    cornerRadius = popupRadius,
+                    defaultMinWidth = Dp.Unspecified,
+                    defaultMinHeight = Dp.Unspecified,
+                    disableMaterialBackground = chromePalette.popupSurface != null,
+                ) {
+                    val surface = chromePalette.popupSurface?.let { bg ->
+                        Modifier
+                            .clip(popupShape)
+                            .background(bg, popupShape)
+                            .border(1.dp, chromePalette.popupBorder, popupShape)
+                            .vibrantEffect(Vibrant.None)
+                    } ?: Modifier
+                    CompositionLocalProvider(LocalDisableAlpha provides 0.3f) {
+                        Column(
+                            surface
+                                .widthIn(min = 152.dp, max = 220.dp)
+                                .padding(vertical = 6.dp),
+                        ) {
+                            fun copyText(copied: String, msg: String) {
+                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                clipboard.setPrimaryClip(ClipData.newPlainText("浮案", copied))
+                                page.notify(msg, null, null)
+                            }
+                            if (activeMenu.kind == "wikilink" && !activeMenu.target.isNullOrBlank()) {
+                                val target = activeMenu.target
+                                WebContextMenuRow("打开", chromePalette) {
+                                    contextMenuState = null
+                                    host.openLinkFromMenu(page, target, newWindow = false)
+                                }
+                                WebContextMenuRow("在新窗口打开", chromePalette) {
+                                    contextMenuState = null
+                                    host.openLinkFromMenu(page, target, newWindow = true)
+                                }
+                                WebContextMenuRow("复制双链", chromePalette) {
+                                    contextMenuState = null
+                                    copyText("[[$target]]", "已复制 [[$target]]")
+                                }
+                            } else if (activeMenu.kind == "selection" && !activeMenu.text.isNullOrBlank()) {
+                                val selText = activeMenu.text
+                                WebContextMenuRow("问 AI", chromePalette) {
+                                    contextMenuState = null
+                                    ctrl.ai?.openCommandBar()
+                                }
+                                WebContextMenuRow("复制", chromePalette) {
+                                    contextMenuState = null
+                                    copyText(selText, "已复制选中文本")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WebContextMenuRow(
+    label: String,
+    palette: WindowChromePalette,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .heightIn(min = 42.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .spatialHoverEffect()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 8.dp)
+            .semantics { contentDescription = label },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Text(label, style = PicoTheme.typography.bodyMedium, color = palette.primary, maxLines = 1)
     }
 }
 
@@ -343,6 +481,8 @@ private class NoteWebViewBridgeController(
     initialInteractionLocked: Boolean,
     private val onChangeFontSize: (Int) -> Unit,
     private val onTaskDone: () -> Unit,
+    private val onEscape: (() -> Unit)?,
+    private val onContextMenu: (WebContextMenuState?) -> Unit,
     private val onUserInteract: () -> Unit,
     private val onRenderedClientIdChange: (String?) -> Unit,
 ) : WebEditorHost {
@@ -364,6 +504,7 @@ private class NoteWebViewBridgeController(
     private var latestAiReview: WebAiReview? = initialAiReview
     private var latestInteractionLocked: Boolean = initialInteractionLocked
     private var pendingShowKeyboardRunnable: Runnable? = null
+    private var pendingFocusOnWindowFocus = false
 
     private val imageProvider = NoteImageProvider(
         indexProvider = { repo.index },
@@ -398,7 +539,27 @@ private class NoteWebViewBridgeController(
             .build()
 
         val focusable = !latestInteractionLocked
-        val wv = WebView(viewContext).apply {
+        val wv = object : WebView(viewContext) {
+            override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+                super.onWindowFocusChanged(hasWindowFocus)
+                val targetView = this
+                if (
+                    hasWindowFocus &&
+                    !disposed &&
+                    webView === targetView &&
+                    pendingFocusOnWindowFocus &&
+                    latestConfig.editing &&
+                    !latestInteractionLocked
+                ) {
+                    pendingFocusOnWindowFocus = false
+                    mainHandler.post {
+                        if (!disposed && webView === targetView && latestConfig.editing && !latestInteractionLocked) {
+                            requestFocusAndKeyboard()
+                        }
+                    }
+                }
+            }
+        }.apply {
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -536,6 +697,9 @@ private class NoteWebViewBridgeController(
         }
         if (latestInteractionLocked != interactionLocked) {
             latestInteractionLocked = interactionLocked
+            if (interactionLocked) {
+                pendingFocusOnWindowFocus = false
+            }
             applyFocusable(!interactionLocked)
         }
         updateConfig(nextConfig, bgColor)
@@ -546,6 +710,7 @@ private class NoteWebViewBridgeController(
         val oldCtrl = boundCtrl ?: return
         val oldPage = boundPage
         captureViewStateFor(oldCtrl, bindGeneration)
+        pendingFocusOnWindowFocus = false
         cancelPendingKeyboard()
         if (blurIfEditing && latestConfig.editing) {
             blurAndHideKeyboard()
@@ -573,13 +738,26 @@ private class NoteWebViewBridgeController(
 
         val doc = ctrl.doc
         val sel = ctrl.value.selection
+        val shouldFocus = latestConfig.editing && !latestInteractionLocked
+        val tapOffset = ctrl.pendingEditAtOffset
+        ctrl.pendingEditAtOffset = null
+        val initialAnchor = if (shouldFocus && tapOffset != null) {
+            tapOffset.coerceIn(0, doc.text.length)
+        } else {
+            sel.start.coerceIn(0, doc.text.length)
+        }
+        val initialHead = if (shouldFocus && tapOffset != null) {
+            initialAnchor
+        } else {
+            sel.end.coerceIn(0, doc.text.length)
+        }
         val payload = WebStartPayload(
             clientId = ctrl.clientId,
             text = doc.text,
             revision = doc.revision,
             selection = WebSelection(
-                anchor = sel.start.coerceIn(0, doc.text.length),
-                head = sel.end.coerceIn(0, doc.text.length),
+                anchor = initialAnchor,
+                head = initialHead,
             ),
             scrollTop = ctrl.savedScrollTop,
             config = latestConfig,
@@ -588,25 +766,25 @@ private class NoteWebViewBridgeController(
         val script = NoteWebBridge.buildStartScript(payload)
         val wv = webView
         if (wv != null) {
+            if (shouldFocus) {
+                wv.visibility = View.VISIBLE
+                wv.isFocusable = true
+                wv.isFocusableInTouchMode = true
+                wv.requestFocus()
+                wv.requestFocusFromTouch()
+            }
             wv.evaluateJavascript(script) {
                 wv.postOnAnimation {
                     if (!disposed && boundCtrl === ctrl) {
                         onRenderedClientIdChange(ctrl.clientId)
+                        if (latestConfig.editing && !latestInteractionLocked) {
+                            requestFocusAndKeyboard()
+                        }
                     }
                 }
             }
         } else {
             eval(script)
-        }
-        if (latestConfig.editing && !latestInteractionLocked) {
-            val tapOffset = ctrl.pendingEditAtOffset
-            ctrl.pendingEditAtOffset = null
-            if (tapOffset != null) {
-                setSelection(tapOffset, tapOffset)
-            }
-            requestFocusAndKeyboard()
-        } else {
-            ctrl.pendingEditAtOffset = null
         }
         val pinned = ctrl.ai?.pinnedSelection?.resolveNoteRange(doc.text)
         if (pinned != null) {
@@ -741,6 +919,7 @@ private class NoteWebViewBridgeController(
         val wv = webView ?: return
         if (latestInteractionLocked || disposed) return
         cancelPendingKeyboard()
+        pendingFocusOnWindowFocus = !wv.hasWindowFocus()
         wv.isFocusable = true
         wv.isFocusableInTouchMode = true
         wv.requestFocus()
@@ -749,15 +928,29 @@ private class NoteWebViewBridgeController(
         val task = Runnable {
             pendingShowKeyboardRunnable = null
             if (disposed || webView !== wv || !latestConfig.editing || latestInteractionLocked) return@Runnable
-            wv.requestFocus()
+            if (!wv.hasWindowFocus()) {
+                pendingFocusOnWindowFocus = true
+                return@Runnable
+            }
+            pendingFocusOnWindowFocus = false
+            if (!wv.hasFocus()) {
+                wv.requestFocus()
+                wv.requestFocusFromTouch()
+            }
             val imm = wv.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-            imm?.showSoftInput(wv, InputMethodManager.SHOW_IMPLICIT)
+            if (imm != null) {
+                if (!imm.isActive(wv)) {
+                    imm.restartInput(wv)
+                }
+                imm.showSoftInput(wv, InputMethodManager.SHOW_IMPLICIT)
+            }
         }
         pendingShowKeyboardRunnable = task
         mainHandler.postDelayed(task, KEYBOARD_DELAY_MS)
     }
 
     override fun blurAndHideKeyboard() {
+        pendingFocusOnWindowFocus = false
         cancelPendingKeyboard()
         val wv = webView ?: return
         eval(NoteWebBridge.buildCommandScript("blur"))
@@ -802,6 +995,7 @@ private class NoteWebViewBridgeController(
 
     private fun detachBridgeInternal() {
         pageReady = false
+        pendingFocusOnWindowFocus = false
         onRenderedClientIdChange(null)
         cancelPendingKeyboard()
         mainHandler.removeCallbacksAndMessages(null)
@@ -894,7 +1088,22 @@ private class NoteWebViewBridgeController(
 
             is WebBridgeEvent.Link -> {
                 if (!latestInteractionLocked) {
+                    onContextMenu(null)
                     handleLink(page, event.target, event.newWindow)
+                }
+            }
+
+            is WebBridgeEvent.ContextMenu -> {
+                if (!latestInteractionLocked) {
+                    onContextMenu(
+                        WebContextMenuState(
+                            kind = event.kind,
+                            target = event.target,
+                            text = event.text,
+                            xDp = event.xDp,
+                            yDp = event.yDp,
+                        ),
+                    )
                 }
             }
 
@@ -951,11 +1160,21 @@ private class NoteWebViewBridgeController(
         }
     }
 
+    fun openLinkFromMenu(page: PageState, target: String, newWindow: Boolean) {
+        handleLink(page, target, newWindow)
+    }
+
     private fun handleLink(page: PageState, target: String, newWindow: Boolean) {
         if (NoteWebBridge.isExternalUrl(target)) {
+            val uri = Uri.parse(target.trim())
+            val scheme = uri.scheme?.lowercase()
+            if (!NoteWebBridge.isAllowedExternalScheme(scheme)) {
+                page.notify("出于安全考虑，暂不支持打开此类型的外部链接", null, null)
+                return
+            }
             runCatching {
                 context.startActivity(
-                    Intent(Intent.ACTION_VIEW, Uri.parse(target)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 )
             }.onFailure {
                 page.notify("无法打开外部链接", null, null)
@@ -971,13 +1190,17 @@ private class NoteWebViewBridgeController(
             "cmdJ" -> ctrl.ai?.toggleCommandBar()
             "cmdE" -> if (!page.editing) page.editing = true
             "escape" -> {
-                if (page.editing && ctrl.ai?.commandBarOpen != true && !ctrl.toolbarPanelOpen) {
+                val cb = onEscape
+                if (cb != null) {
+                    cb()
+                } else if (page.editing && ctrl.ai?.commandBarOpen != true && !ctrl.toolbarPanelOpen) {
                     page.editing = false
                     page.repo.flushAll()
                 }
             }
             "fontUp" -> onChangeFontSize(EditorTypography.STEP)
             "fontDown" -> onChangeFontSize(-EditorTypography.STEP)
+            "fontReset" -> onChangeFontSize(EditorTypography.DEFAULT - latestConfig.size)
             "toggleTask" -> if (page.editing) ctrl.toggleTaskPrefix()
         }
     }

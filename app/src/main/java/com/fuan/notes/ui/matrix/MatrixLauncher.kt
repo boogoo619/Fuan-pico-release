@@ -1,5 +1,6 @@
 package com.fuan.notes.ui.matrix
 
+import android.content.Context
 import android.os.Bundle
 import android.util.Log
 import androidx.compose.foundation.layout.Box
@@ -15,6 +16,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import com.fuan.notes.app.DebugProps
 import com.fuan.notes.app.Fuan
 import com.fuan.notes.ui.camera.CameraSessionCoordinator
 import com.fuan.notes.ui.common.StageSessionRecord
@@ -354,13 +357,15 @@ internal class ActiveNavigatorStack<T : Any> {
 @Composable
 fun MatrixDebugHook() {
     MatrixWindowHook()
+    val context = LocalContext.current
+    if (!DebugProps.isDebuggable(context)) return
     val pills = remember { MatrixPillState() }
     var pillPath by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) {
         if (MatrixDebug.consumed) return@LaunchedEffect
         MatrixDebug.consumed = true
-        val path = withContext(Dispatchers.IO) { MatrixDebug.prop("debug.fuan.matrix") }
-        val pillMode = withContext(Dispatchers.IO) { MatrixDebug.prop("debug.fuan.matrix.pills") }
+        val path = withContext(Dispatchers.IO) { MatrixDebug.prop(context, "debug.fuan.matrix") }
+        val pillMode = withContext(Dispatchers.IO) { MatrixDebug.prop(context, "debug.fuan.matrix.pills") }
         if (path.isEmpty() && pillMode.isEmpty()) return@LaunchedEffect
         snapshotFlow { Fuan.repository }.first { it != null }
         delay(2_000)
@@ -391,9 +396,6 @@ fun MatrixDebugHook() {
 internal object MatrixDebug {
     var consumed = false
 
-    /** 读系统属性（`SystemProperties` 是隐藏接口，用 getprop 命令读）。 */
-    fun prop(key: String): String = runCatching {
-        val p = Runtime.getRuntime().exec(arrayOf("getprop", key))
-        p.inputStream.bufferedReader().readText().trim().also { p.waitFor() }
-    }.getOrDefault("")
+    /** 仅在 Debuggable 构建中读取调试系统属性，Release 构建直接返回空串。 */
+    fun prop(context: Context, key: String): String = DebugProps.get(context, key)
 }

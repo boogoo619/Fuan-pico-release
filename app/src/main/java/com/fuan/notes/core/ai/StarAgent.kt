@@ -79,7 +79,10 @@ class StarAgent(
      * 运行一次请求。运行中又来一次：先停止当前的，再开始新的。
      * 调用方被取消（例如语音按钮在识别完的瞬间被按了停止）时这次运行一并停下，等它收好尾再把取消抛出去。
      */
-    override suspend fun run(utterance: String): AgentOutcome {
+    override suspend fun run(utterance: String): AgentOutcome =
+        run(utterance, excludeOnboarding = false)
+
+    override suspend fun run(utterance: String, excludeOnboarding: Boolean): AgentOutcome {
         stopAndWait()
         val text = utterance.trim()
         if (text.isEmpty()) {
@@ -94,7 +97,7 @@ class StarAgent(
             id = ++runId
             hist = history
         }
-        val run = AgentRun(model, judge, actions, index, tuning, events, book, id, scope, nowMillis)
+        val run = AgentRun(model, judge, actions, index, tuning, events, book, id, scope, nowMillis, excludeOnboarding)
         // ATOMIC：即使还没开始就被停止，执行体也会进去、接住取消、给出「停止」的结果。
         val job = scope.launch(start = CoroutineStart.ATOMIC) {
             // 执行体自己接住取消与星图实现抛出的异常；这里再兜一层，免得异常漏到作用域外让应用崩溃
@@ -175,6 +178,7 @@ internal class AgentRun(
     /** 动效、预览卡在这里跑（停止时不等它们）。 */
     private val opScope: CoroutineScope,
     private val nowMillis: () -> Long = System::currentTimeMillis,
+    private val excludeOnboarding: Boolean = false,
 ) {
     /** 本次请求的可变状态。 */
     class State {
@@ -195,7 +199,7 @@ internal class AgentRun(
 
     /** 画布工具（C3）：本次请求新建的画布、请求开始时的星图现状都记在它里面。 */
     private val canvas = StarCanvasTools(actions, index, events, book, tuning.relevance, request)
-    private val reads = AgentReads(index, judge, tuning, events, book, nowMillis)
+    private val reads = AgentReads(index, judge, tuning, events, book, nowMillis, excludeOnboarding)
 
     private suspend fun <T> look(op: suspend () -> T): T = awaitCancellable(opScope, op)
 

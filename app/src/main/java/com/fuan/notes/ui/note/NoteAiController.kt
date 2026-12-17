@@ -17,6 +17,7 @@ import com.fuan.notes.core.editor.TextRebase
 import com.fuan.notes.core.vault.VaultPaths
 import com.fuan.notes.data.SoundPrefs
 import com.fuan.notes.data.ai.AiServices
+import com.fuan.notes.data.ai.CloudAiConsent
 import com.fuan.notes.data.ai.MicrophoneCapture
 import com.fuan.notes.data.ai.VaultVisionService
 import com.fuan.notes.data.ai.VoicePrefs
@@ -129,20 +130,24 @@ internal class NoteAiController(
     override var finishReach: GuideVec by mutableStateOf(GuideVec(0f, 0.4f, 0f))
         private set
 
+    private val soundIds = HashMap<GuideLightCue, Int>()
     private val sounds: SoundPool? = page.context?.let { ctx ->
+        var createdPool: SoundPool? = null
         runCatching {
             SoundPrefs.init(ctx)
             SoundPool.Builder().setMaxStreams(2)
                 .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION).build())
                 .build()
                 .also { pool ->
+                    createdPool = pool
                     for ((cue, name) in listOf(GuideLightCue.APPEAR_SOUND to "guide-appear", GuideLightCue.DONE_SOUND to "guide-done")) {
                         runCatching { ctx.assets.openFd("sounds/$name.wav").use { soundIds[cue] = pool.load(it, 1) } }
                     }
                 }
+        }.onFailure {
+            runCatching { createdPool?.release() }
         }.getOrNull()
     }
-    private val soundIds = HashMap<GuideLightCue, Int>()
 
     /** 右侧纯展示面板是否展开。 */
     var inspectorOpen by mutableStateOf(false)
@@ -243,24 +248,27 @@ internal class NoteAiController(
             }
             else -> Unit
         }
-        AiServices.init(context)
-        VoicePrefs.init(context)
-        SoundPrefs.init(context)
-        val config = AiServices.config
-        if (!config.isConfigured(AiService.LLM) || !config.isConfigured(AiService.SPEECH)) {
-            page.notify("请在设置 → AI 服务中配置大模型和语音识别", null, null)
-            return
+        CloudAiConsent.runWithConsent(context) {
+            if (!scope.isActive || page.editor !== editor) return@runWithConsent
+            AiServices.init(context)
+            VoicePrefs.init(context)
+            SoundPrefs.init(context)
+            val config = AiServices.config
+            if (!config.isConfigured(AiService.LLM) || !config.isConfigured(AiService.SPEECH)) {
+                page.notify("请在设置 → AI 服务中配置大模型和语音识别", null, null)
+                return@runWithConsent
+            }
+            if (!MicrophoneCapture.granted(context)) {
+                MicrophoneCapture.requestPermission(context)
+                page.notify("需要麦克风权限才能录音", null, null)
+                return@runWithConsent
+            }
+            val voice = start(OpenAiChatModel(config), pinnedSelection = savedPinned) { ev ->
+                SpeechSession(config, SpeechHotwords.from(page.repo.index), ev, endpointing = UtteranceEndpointer.Tuning(mode = VoicePrefs.endMode))
+            }
+            photoIntentTarget = null
+            voice.press({ MicrophoneCapture.open(context) }, {})
         }
-        if (!MicrophoneCapture.granted(context)) {
-            MicrophoneCapture.requestPermission(context)
-            page.notify("需要麦克风权限才能录音", null, null)
-            return
-        }
-        val voice = start(OpenAiChatModel(config), pinnedSelection = savedPinned) { ev ->
-            SpeechSession(config, SpeechHotwords.from(page.repo.index), ev, endpointing = UtteranceEndpointer.Tuning(mode = VoicePrefs.endMode))
-        }
-        photoIntentTarget = null
-        voice.press({ MicrophoneCapture.open(context) }, {})
     }
 
     /** 通过独立单行「指令胶囊」直接发送纯文本指令（仅需配置大模型 LLM）。 */
@@ -268,25 +276,27 @@ internal class NoteAiController(
         val text = rawText.trim()
         val saved = pinnedSelection
         commandBarOpen = false
+        pinnedSelection = null
         if (text.isEmpty()) {
-            pinnedSelection = null
             return
         }
-        AiServices.init(context)
-        VoicePrefs.init(context)
-        SoundPrefs.init(context)
-        val config = AiServices.config
-        if (!config.isConfigured(AiService.LLM)) {
-            pinnedSelection = null
-            page.notify("请在设置 → AI 服务中配置大模型", null, null)
-            return
-        }
-        val voice = start(OpenAiChatModel(config), pinnedSelection = saved) { ev ->
-            SpeechSession(config, SpeechHotwords.from(page.repo.index), ev, endpointing = UtteranceEndpointer.Tuning(mode = VoicePrefs.endMode))
-        }
-        scope.launch {
-            events.emit(AgentEvent.Phase(AgentPhase.UNDERSTANDING))
-            voice.run(text)
+        CloudAiConsent.runWithConsent(context) {
+            if (!scope.isActive || page.editor !== editor) return@runWithConsent
+            AiServices.init(context)
+            VoicePrefs.init(context)
+            SoundPrefs.init(context)
+            val config = AiServices.config
+            if (!config.isConfigured(AiService.LLM)) {
+                page.notify("请在设置 → AI 服务中配置大模型", null, null)
+                return@runWithConsent
+            }
+            val voice = start(OpenAiChatModel(config), pinnedSelection = saved) { ev ->
+                SpeechSession(config, SpeechHotwords.from(page.repo.index), ev, endpointing = UtteranceEndpointer.Tuning(mode = VoicePrefs.endMode))
+            }
+            scope.launch {
+                events.emit(AgentEvent.Phase(AgentPhase.UNDERSTANDING))
+                voice.run(text)
+            }
         }
     }
 
@@ -412,13 +422,16 @@ internal class NoteAiController(
         userIntent: String,
         onOpenSettings: () -> Unit,
     ) {
-        scope.launch {
-            runPhotoIntentAndRoute(
-                context = context,
-                paths = paths,
-                userIntent = userIntent,
-                onOpenSettings = onOpenSettings,
-            )
+        CloudAiConsent.runWithConsent(context) {
+            if (!scope.isActive || page.editor !== editor) return@runWithConsent
+            scope.launch {
+                runPhotoIntentAndRoute(
+                    context = context,
+                    paths = paths,
+                    userIntent = userIntent,
+                    onOpenSettings = onOpenSettings,
+                )
+            }
         }
     }
 

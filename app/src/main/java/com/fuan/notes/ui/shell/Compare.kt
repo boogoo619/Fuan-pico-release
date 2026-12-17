@@ -281,6 +281,28 @@ private fun CompareSides(
                             if (clamped != i && clamped in state.tabs.indices) state.select(state.tabs[clamped].id)
                         }
                     }
+                }
+                .pointerInput(n, count, overflow) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val ev = awaitPointerEvent(PointerEventPass.Final)
+                            if (ev.type == PointerEventType.Scroll && overflow && state.page?.editing != true) {
+                                val change = ev.changes.firstOrNull() ?: continue
+                                if (change.isConsumed) continue
+                                val dy = change.scrollDelta.y
+                                val dx = change.scrollDelta.x
+                                val delta = if (abs(dx) > abs(dy)) dx else dy
+                                if (abs(delta) > 1e-4f) {
+                                    val target = (offset.value + delta * 0.45f).coerceIn(0f, maxScroll)
+                                    scope.launch {
+                                        offset.snapTo(target)
+                                        settle()
+                                    }
+                                    ev.changes.forEach { it.consume() }
+                                }
+                            }
+                        }
+                    }
                 },
         ) {
             state.tabs.forEachIndexed { index, tab ->

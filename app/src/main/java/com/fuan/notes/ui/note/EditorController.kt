@@ -53,6 +53,7 @@ class EditorController(val doc: NoteDocument) {
         private set
 
     var toolbarPanelOpen by mutableStateOf(false)
+    var onDismissToolbarPanel: (() -> Unit)? = null
     var savedScrollTop: Double = 0.0
     internal var webVisibleSourceOffset: Int = 0
     internal var pendingEditAtOffset: Int? = null

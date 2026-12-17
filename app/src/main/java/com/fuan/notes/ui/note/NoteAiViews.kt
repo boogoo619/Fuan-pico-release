@@ -49,6 +49,7 @@ import androidx.compose.ui.zIndex
 import com.fuan.notes.ui.common.FuanIcons
 import com.fuan.notes.ui.common.onSecondaryClick
 import com.fuan.notes.ui.starfield.StarIcons
+import com.fuan.notes.ui.theme.FuanColors
 import com.pico.spatial.ui.design.Button
 import com.pico.spatial.ui.design.ButtonDefaults
 import com.pico.spatial.ui.design.HorizontalDivider
@@ -64,12 +65,6 @@ import com.pico.spatial.ui.foundation.vibrant.Vibrant
 import com.pico.spatial.ui.foundation.vibrant.vibrantEffect
 import com.pico.spatial.ui.platform.Material
 import kotlin.math.roundToInt
-
-internal val NoteAiTint = Color(0x3934AF86)
-internal val NoteAiDeletionTint = Color(0x39F06D63)
-internal val NoteAiAccent = Color(0xFF18A97A)
-internal val NoteAiConflictAccent = Color(0xFFD97706)
-private val NoteAiApplyFill = Color(0xFF166659)
 
 /**
  * 笔记底栏正中央的三态麦克风按钮：
@@ -212,7 +207,7 @@ internal fun NoteInlineReviewBar(
                         Modifier
                             .size(8.dp)
                             .clip(CircleShape)
-                            .background(if (conflict) NoteAiConflictAccent else NoteAiAccent)
+                            .background(if (conflict) FuanColors.warning(palette.isDark) else FuanColors.aiAccent(palette.isDark))
                             .vibrantEffect(Vibrant.None),
                     )
                     Text(
@@ -307,8 +302,8 @@ internal fun NoteInlineReviewBar(
                         size = ButtonDefaults.Small,
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = if (conflict) palette.controlFill else NoteAiApplyFill,
-                            contentColor = if (conflict) palette.disabled else Color.White,
+                            containerColor = if (conflict) palette.controlFill else FuanColors.PrimaryActionFill,
+                            contentColor = if (conflict) palette.disabled else FuanColors.OnPrimaryAction,
                         ),
                         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp),
                         modifier = Modifier
@@ -336,8 +331,8 @@ private fun ReviewChip(
     palette: WindowChromePalette,
     onClick: () -> Unit,
 ) {
-    val bg = if (active) NoteAiAccent.copy(alpha = 0.16f) else palette.controlFill
-    val fg = if (active) NoteAiAccent else palette.secondary
+    val bg = if (active) FuanColors.aiTint(palette.isDark) else palette.controlFill
+    val fg = if (active) FuanColors.aiAccent(palette.isDark) else palette.secondary
     Box(
         Modifier
             .heightIn(min = 38.dp)

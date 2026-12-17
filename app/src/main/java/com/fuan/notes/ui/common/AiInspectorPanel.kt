@@ -49,6 +49,7 @@ import com.fuan.notes.ui.canvas.stripTitle
 import com.fuan.notes.ui.note.NoteAiController
 import com.fuan.notes.ui.note.NoteAiInspectorItem
 import com.fuan.notes.ui.note.WindowChromePalette
+import com.fuan.notes.ui.theme.FuanColors
 import com.pico.spatial.ui.design.Button
 import com.pico.spatial.ui.design.ButtonDefaults
 import com.pico.spatial.ui.design.HorizontalDivider
@@ -65,8 +66,6 @@ import com.pico.spatial.ui.foundation.material.backgroundMaterial
 import com.pico.spatial.ui.foundation.vibrant.Vibrant
 import com.pico.spatial.ui.foundation.vibrant.vibrantEffect
 import com.pico.spatial.ui.platform.Material
-
-private val PrimaryActionFill = Color(0xFF166659)
 
 /**
  * 纯展示右侧独立 `Subwindow`（及窄窗/并排对照降级浮层）统一外壳：
@@ -230,7 +229,7 @@ internal fun NoteAiInspectorContent(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Box(Modifier.size(7.dp).clip(CircleShape).background(Color(0xFF06B6D4)).vibrantEffect(Vibrant.None))
+                            Box(Modifier.size(7.dp).clip(CircleShape).background(FuanColors.aiAccent(palette.isDark)).vibrantEffect(Vibrant.None))
                             Text("正在思考…", style = PicoTheme.typography.bodySmall, color = palette.tertiary)
                         }
                     }
@@ -310,7 +309,7 @@ internal fun NoteAiInspectorContent(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Box(Modifier.size(7.dp).clip(CircleShape).background(Color(0xFF06B6D4)).vibrantEffect(Vibrant.None))
+            Box(Modifier.size(7.dp).clip(CircleShape).background(FuanColors.aiAccent(palette.isDark)).vibrantEffect(Vibrant.None))
             Text(
                 if (hasPhysicalKeyboard) "点按底栏麦克风追问 · Ctrl+J 或长按键入" else "点按底栏麦克风继续追问",
                 style = PicoTheme.typography.bodySmall,
@@ -524,7 +523,7 @@ internal fun CanvasAiInspectorContent(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Box(Modifier.size(7.dp).clip(CircleShape).background(Color(0xFF06B6D4)))
+                        Box(Modifier.size(7.dp).clip(CircleShape).background(FuanColors.aiAccent(palette.isDark)).vibrantEffect(Vibrant.None))
                         Text("正在处理…", style = PicoTheme.typography.bodySmall, color = palette.tertiary)
                     }
                 }
@@ -575,11 +574,12 @@ internal fun CanvasAiInspectorContent(
                                 Box(
                                     Modifier
                                         .clip(CircleShape)
-                                        .background(Color(0x2434AF86), CircleShape)
-                                        .border(1.dp, Color(0xAA18A97A), CircleShape)
+                                        .background(FuanColors.aiTint(palette.isDark), CircleShape)
+                                        .border(1.dp, FuanColors.aiBorder(palette.isDark), CircleShape)
+                                        .vibrantEffect(Vibrant.None)
                                         .padding(horizontal = 10.dp, vertical = 4.dp),
                                 ) {
-                                    Text("+ #$t", style = PicoTheme.typography.labelMedium, color = Color(0xFF115E46))
+                                    Text("+ #$t", style = PicoTheme.typography.labelMedium, color = FuanColors.aiTagText(palette.isDark))
                                 }
                             }
                         }
@@ -591,14 +591,15 @@ internal fun CanvasAiInspectorContent(
                                 Box(
                                     Modifier
                                         .clip(CircleShape)
-                                        .background(Color(0x24E05247), CircleShape)
-                                        .border(1.dp, Color(0xAAE05247), CircleShape)
+                                        .background(FuanColors.dangerTint(palette.isDark), CircleShape)
+                                        .border(1.dp, FuanColors.dangerBorder(palette.isDark), CircleShape)
+                                        .vibrantEffect(Vibrant.None)
                                         .padding(horizontal = 10.dp, vertical = 4.dp),
                                 ) {
                                     Text(
                                         "#$t",
                                         style = PicoTheme.typography.labelMedium.copy(textDecoration = TextDecoration.LineThrough),
-                                        color = Color(0xFFB42318),
+                                        color = FuanColors.dangerText(palette.isDark),
                                     )
                                 }
                             }
@@ -715,8 +716,8 @@ internal fun ColumnScope.NewNotePreviewBody(
             onClick = onCreate,
             enabled = !creating,
             colors = ButtonDefaults.buttonColors(
-                containerColor = PrimaryActionFill,
-                contentColor = Color.White,
+                containerColor = FuanColors.PrimaryActionFill,
+                contentColor = FuanColors.OnPrimaryAction,
             ),
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
             modifier = Modifier
@@ -810,8 +811,8 @@ private fun InspectorConfirmButtons(
             onClick = onConfirm,
             enabled = confirmEnabled,
             colors = ButtonDefaults.buttonColors(
-                containerColor = PrimaryActionFill,
-                contentColor = Color.White,
+                containerColor = FuanColors.PrimaryActionFill,
+                contentColor = FuanColors.OnPrimaryAction,
             ),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
             modifier = Modifier

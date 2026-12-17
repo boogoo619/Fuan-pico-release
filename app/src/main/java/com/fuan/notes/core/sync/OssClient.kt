@@ -66,7 +66,8 @@ object UrlConnectionTransport : HttpTransport {
 }
 
 /**
- * 阿里云 OSS 的 S3 兼容客户端：SigV4 签名，列举 / 下载 / 上传 / 删除。
+ * 通用 S3 SigV4 兼容客户端（阿里云 OSS、Cloudflare R2、AWS S3、腾讯云 COS、华为云 OBS、MinIO 等）：
+ * 列举 / 下载 / 上传 / 删除 / 连通性测试。
  * 对象键 = 前缀 + 仓库内相对路径，与 Remotely Save 和 visionOS 版的远端布局一致。
  */
 class OssClient(
@@ -76,9 +77,15 @@ class OssClient(
 ) : SyncRemote {
 
     val config: OssConfig = config.validated()
-    private val host = "${this.config.bucket}.${this.config.endpoint}"
+    private val host = if (this.config.forcePathStyle) this.config.endpoint else "${this.config.bucket}.${this.config.endpoint}"
 
     private fun changed() = SyncException("同步期间远端文件发生变化，请再次同步。")
+
+    private fun canonicalObjectPath(key: String): String {
+        if (!config.forcePathStyle) return SigV4.canonicalPath(key)
+        val bucketSegment = "/${SigV4.encode(config.bucket)}"
+        return if (key.isEmpty()) bucketSegment else bucketSegment + SigV4.canonicalPath(key)
+    }
 
     private fun request(
         method: String,
@@ -88,7 +95,7 @@ class OssClient(
         body: ByteArray? = null,
         allowMissing: Boolean = false,
     ): HttpTransport.Response {
-        val path = SigV4.canonicalPath(key)
+        val path = canonicalObjectPath(key)
         val params = SigV4.canonicalQuery(query)
         val timestamp = SimpleDateFormat("yyyyMMdd'T'HHmmss'Z'", Locale.US)
             .apply { timeZone = TimeZone.getTimeZone("UTC") }.format(Date(now()))
@@ -113,6 +120,17 @@ class OssClient(
             throw SyncException("OSS 请求失败（HTTP ${response.status}），请检查配置、权限或重试。")
         }
         return response
+    }
+
+    /** 轻量连通性测试：列举至多 1 个对象并校验返回 XML，不写任何远端数据。 */
+    suspend fun testConnection() {
+        val query = linkedMapOf(
+            "list-type" to "2",
+            "prefix" to config.prefix,
+            "max-keys" to "1",
+            "encoding-type" to "url",
+        )
+        parseListPage(request("GET", query = query).body)
     }
 
     override suspend fun list(): Map<String, RemoteObject> {
@@ -152,7 +170,8 @@ class OssClient(
         // Remotely Save 从 mtime / ctime 元数据读客户端修改时间（秒，可带小数）
         val stamp = secondsText(modifiedMillis)
         val headers = linkedMapOf("x-amz-meta-mtime" to stamp, "x-amz-meta-ctime" to stamp)
-        if (replacing == null) headers["x-oss-forbid-overwrite"] = "true"
+        // `x-oss-forbid-overwrite` 为阿里云 OSS 私有扩展头；其余 S3 兼容服务仅依赖前置 HEAD 检查与标准 SigV4
+        if (replacing == null && config.isAliyunOss) headers["x-oss-forbid-overwrite"] = "true"
         val response = request("PUT", config.prefix + path, headers = headers, body = data)
         val tag = response.header("ETag") ?: throw changed()
         return RemoteObject(tag, data.size.toLong())

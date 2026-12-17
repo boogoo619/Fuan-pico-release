@@ -5,20 +5,30 @@ import com.fuan.notes.ui.common.GuideHeight
 import com.fuan.notes.ui.common.GuideSilkState
 import com.fuan.notes.ui.common.GuideSilkView
 import com.fuan.notes.ui.common.GuideWidth
-import android.app.Activity
+import com.fuan.notes.ui.common.findActivity
 import android.content.Context
-import android.content.ContextWrapper
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -27,15 +37,30 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import com.fuan.notes.app.DebugProps
 import com.fuan.notes.app.Fuan
 import com.fuan.notes.core.ai.AgentEvent
 import com.fuan.notes.core.ai.AgentPhase
@@ -46,6 +71,7 @@ import com.fuan.notes.core.starfield.DEG
 import com.fuan.notes.core.starfield.StarFieldArrangement
 import com.fuan.notes.core.starfield.StarFieldCardSize
 import com.fuan.notes.core.starfield.StarFieldPalmPose
+import com.fuan.notes.core.starfield.StarFieldPoseMath
 import com.fuan.notes.core.starfield.StarGazeForce
 import com.fuan.notes.core.starfield.StarGestureMath
 import com.fuan.notes.core.starfield.StarPinchTarget
@@ -53,11 +79,16 @@ import com.fuan.notes.core.starfield.V3
 import com.fuan.notes.data.SoundPrefs
 import com.fuan.notes.data.StarFieldStore
 import com.fuan.notes.data.VaultRepository
+import com.fuan.notes.data.ai.CloudAiConsent
 import com.fuan.notes.data.ai.StarAiController
 import com.fuan.notes.ui.camera.CameraSessionCoordinator
+import com.fuan.notes.ui.common.BackDebounce
+import com.fuan.notes.ui.common.CloudAiConsentCard
+import com.fuan.notes.ui.common.SpatialBackHandler
 import com.fuan.notes.ui.common.StageLifecycleTimeouts
 import com.fuan.notes.ui.common.StageSessionRegistry
 import com.fuan.notes.ui.matrix.MatrixLauncher
+import com.pico.spatial.core.ecs.AttachmentPanelComponent
 import com.pico.spatial.core.ecs.CollisionComponent
 import com.pico.spatial.core.ecs.Entity
 import com.pico.spatial.core.ecs.HoverEffectComponent
@@ -69,6 +100,8 @@ import com.pico.spatial.core.ecs.resource.ShapeResource
 import com.pico.spatial.core.ecs.resource.TextureResource
 import com.pico.spatial.core.ecs.resource.TextureColorSpace
 import com.pico.spatial.core.math.Vector3
+import com.pico.spatial.tracking.controller.ControllerActionData
+import com.pico.spatial.tracking.controller.ControllerTrackingProvider
 import com.pico.spatial.tracking.eye.EyeTrackingProvider
 import com.pico.spatial.tracking.hand.HandJoint
 import com.pico.spatial.tracking.hand.HandPose
@@ -80,6 +113,7 @@ import com.pico.spatial.ui.foundation.content.SpatialView
 import com.pico.spatial.ui.foundation.content.attachmentPanelComponent
 import com.pico.spatial.ui.foundation.content.panelSize
 import com.pico.spatial.ui.foundation.gesture.TargetEntity
+import com.pico.spatial.ui.foundation.gesture.data.InteractionKind
 import com.pico.spatial.ui.foundation.gesture.detectSpatialPointerEvent
 import com.pico.spatial.ui.platform.LengthUnit
 import com.pico.spatial.ui.platform.LocalPhysicalLengthConverter
@@ -88,6 +122,7 @@ import com.pico.spatial.ui.platform.containers.LocalSpatialNavigator
 import com.pico.spatial.ui.platform.containers.OpenStageResult
 import com.pico.spatial.ui.platform.containers.SpatialNavigator
 import com.pico.spatial.ui.platform.containers.StageStyle
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -101,9 +136,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.lang.ref.WeakReference
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.min
 import kotlin.math.sin
 
@@ -356,20 +393,19 @@ private fun StarFieldStartupBitmaps.upload(): StarFieldStartupResources {
     }
 }
 
-internal fun starProp(key: String): String = runCatching {
-    val p = Runtime.getRuntime().exec(arrayOf("getprop", key))
-    p.inputStream.bufferedReader().readText().trim().also { p.waitFor() }
-}.getOrDefault("")
-
 private object StarDebug { var consumed = false }
 
 @Composable
 fun StarFieldDebugHook() {
+    val context = LocalContext.current
+    if (!DebugProps.isDebuggable(context)) return
     val navigator = LocalSpatialNavigator.current
     LaunchedEffect(Unit) {
         if (StarDebug.consumed) return@LaunchedEffect
         StarDebug.consumed = true
-        val (auto, arr) = withContext(Dispatchers.IO) { starProp("debug.fuan.star") to starProp("debug.fuan.star.arrangement") }
+        val (auto, arr) = withContext(Dispatchers.IO) {
+            DebugProps.get(context, "debug.fuan.star") to DebugProps.get(context, "debug.fuan.star.arrangement")
+        }
         StarFieldArrangement.of(arr)?.let { StarFieldLauncher.arrangement = it }
         if (auto.isEmpty()) return@LaunchedEffect
         snapshotFlow { Fuan.repository }.first { it != null }
@@ -445,6 +481,7 @@ private fun StarFieldContent(repo: VaultRepository, selectPath: String?, session
     val dockDrawerEntity = remember { Entity().apply { setName("starfield.dockDrawer"); enabled = false } }
     val reflectionEntity = remember { Entity().apply { setName("starfield.reflection"); enabled = false } }
     val messageEntity = remember { Entity().apply { setName("starfield.message"); enabled = false } }
+    val consentEntity = remember { Entity().apply { setName("starfield.aiConsent"); enabled = false } }
     val previewCard = remember { StarPreviewCard(Entity().apply { setName("starfield.preview"); enabled = false }) }
     val canvasNotice = remember { StarCanvasNotice(Entity().apply { setName("starfield.canvas-notice"); enabled = false }) }
     val tagFloatSlots = remember { List(TAG_FLOAT_POOL) { StarTagFloatSlot(Entity().apply { setName("starfield.tagFloat.$it"); enabled = false }) } }
@@ -466,6 +503,12 @@ private fun StarFieldContent(repo: VaultRepository, selectPath: String?, session
     var stageCloseDispatched by remember(sessionId) { mutableStateOf(false) }
     val startNanos = remember { System.nanoTime() }
     val clock = remember { { (System.nanoTime() - startNanos) / 1e9 } }
+    val reflectionScroll = rememberScrollState()
+    val filterScroll = rememberScrollState()
+    var reflectionMeasuredHeightDp by remember { mutableFloatStateOf(StarPanelSizes.ReflectionMinH.value) }
+    val stageFocusRequester = remember { FocusRequester() }
+    val backDebounce = remember { BackDebounce(200L) }
+    LaunchedEffect(controller?.arrangement) { filterScroll.scrollTo(0) }
 
     val teardownRuntime: () -> Unit = remember(sessionId) {
         {
@@ -482,6 +525,7 @@ private fun StarFieldContent(repo: VaultRepository, selectPath: String?, session
                 }
                 if (StarFieldLauncher.isSessionOwner(sessionId)) {
                     StarCardScroll.lists.clear()
+                    CloudAiConsent.dismiss()
                 }
             }
         }
@@ -519,6 +563,30 @@ private fun StarFieldContent(repo: VaultRepository, selectPath: String?, session
         controller?.let { ctl ->
             StarFieldLauncher.arrangement = mode
             scope.launch { ctl.setLayout(com.fuan.notes.core.ai.StarLayoutMode.of(mode.raw)!!) }
+        }
+    }
+    val triggerStarVoice: () -> Unit = {
+        val a = ai
+        if (a != null) {
+            if (a.isBusy) a.pressVoice()
+            else if (a.isAvailable) CloudAiConsent.runWithConsent(context) { a.pressVoice() }
+        }
+    }
+    val handleStarBack: () -> Unit = {
+        val ctl = controller
+        when {
+            CloudAiConsent.hasPendingRequest -> CloudAiConsent.dismiss()
+            previewCard.isShowing -> previewCard.answer(false)
+            ctl?.reflectionText != null -> ctl.dismissReflection()
+            dockMenuOpen -> dockMenuOpen = false
+            ctl?.deck?.current != null && !ctl.deck.isAnchored(ctl.deck.current!!) ->
+                ctl.closeCard(ctl.deck.current!!)
+            else -> exit(null)
+        }
+    }
+    SpatialBackHandler(enabled = !exiting) {
+        if (backDebounce.tryConsume(SystemClock.uptimeMillis())) {
+            handleStarBack()
         }
     }
 
@@ -577,23 +645,35 @@ private fun StarFieldContent(repo: VaultRepository, selectPath: String?, session
                     controller = ctl,
                     onRestore = restore,
                     onArrange = arrange,
+                    filterScrollState = filterScroll,
+                    onCollapseMenu = { dockMenuOpen = false },
                 )
             }
         }
     }
-    val reflectionComp = attachmentPanelComponent(size = panelSize(StarPanelSizes.ReflectionW, StarPanelSizes.ReflectionH)) {
+    val reflectionComp = attachmentPanelComponent(
+        alignment = AttachmentPanelComponent.Alignment.BOTTOM_CENTER,
+    ) {
         StarPanelTheme {
             val ctl = controller
             val text = ctl?.reflectionText
             if (ctl != null && text != null) {
+                val density = LocalDensity.current
                 StarReflectionView(
                     text = text,
+                    scrollState = reflectionScroll,
                     onContinueVoice = {
                         ctl.dismissReflection()
-                        ai?.pressVoice()
+                        triggerStarVoice()
                     },
                     onDismiss = { ctl.dismissReflection() },
+                    modifier = Modifier.onSizeChanged { size ->
+                        val hDp = with(density) { size.height.toDp().value }
+                        if (hDp > 0f) reflectionMeasuredHeightDp = hDp
+                    },
                 )
+            } else {
+                Spacer(Modifier.size(StarPanelSizes.ReflectionW, StarPanelSizes.ReflectionMinH))
             }
         }
     }
@@ -613,18 +693,58 @@ private fun StarFieldContent(repo: VaultRepository, selectPath: String?, session
             }
         }
     }
+    val consentComp = attachmentPanelComponent(size = panelSize(560.dp, 400.dp)) {
+        StarPanelTheme {
+            if (CloudAiConsent.hasPendingRequest) {
+                Box(
+                    Modifier.fillMaxSize(),
+                    contentAlignment = androidx.compose.ui.Alignment.Center,
+                ) {
+                    val shape = RoundedCornerShape(28.dp)
+                    Box(
+                        Modifier
+                            .widthIn(min = 360.dp, max = 520.dp)
+                            .clip(shape)
+                            .background(StarGlass)
+                            .border(1.dp, StarChrome.popupBorder, shape)
+                            .padding(24.dp),
+                    ) {
+                        CloudAiConsentCard(
+                            primaryColor = StarInk,
+                            secondaryColor = StarSecondary,
+                        )
+                    }
+                }
+            }
+        }
+    }
 
     val hmd = remember { HMDTrackingProvider() }
     val hands = remember { HandTrackingProvider() }
     val eyes = remember { EyeTrackingProvider() }
+    val controllers = remember { ControllerTrackingProvider() }
+    val latestControllerAction = remember { AtomicReference<ControllerActionData?>(null) }
+    val controllerListener = remember {
+        ControllerTrackingProvider.ControllerActionListener { action ->
+            latestControllerAction.set(action)
+        }
+    }
+    val buttonTracker = remember { StarControllerButtonTracker() }
     var eyeStarted by remember { mutableStateOf(false) }
     DisposableEffect(Unit) {
         Log.i(StarFieldLauncher.TAG, "HMD: ${hmd.start()}；手部追踪: ${runCatching { hands.start() }.getOrNull()}")
+        controllers.addControllerActionListener(controllerListener)
+        runCatching { controllers.start() }
         onDispose {
+            controllers.removeControllerActionListener(controllerListener)
+            runCatching { controllers.stop() }
             hmd.stop()
             runCatching { hands.stop() }
             if (eyeStarted) runCatching { eyes.stop() }
         }
+    }
+    LaunchedEffect(Unit) {
+        runCatching { stageFocusRequester.requestFocus() }
     }
 
     var scene by remember { mutableStateOf<StarFieldScene?>(null) }
@@ -647,33 +767,102 @@ private fun StarFieldContent(repo: VaultRepository, selectPath: String?, session
         return if (spatial.x.isFinite() && spatial.y.isFinite() && spatial.z.isFinite()) spatial.v3() else null
     }
 
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .focusRequester(stageFocusRequester)
+            .focusable()
+            .onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                val ctl = controller
+                val s = scene
+                val hasCmd = event.isMetaPressed || event.isCtrlPressed
+                when (event.key) {
+                    Key.Escape -> {
+                        if (backDebounce.tryConsume(SystemClock.uptimeMillis())) {
+                            handleStarBack()
+                        }
+                        true
+                    }
+                    Key.DirectionLeft -> { ctl?.rotate(20f); true }
+                    Key.DirectionRight -> { ctl?.rotate(-20f); true }
+                    Key.Equals, Key.Plus, Key.NumPadAdd -> { ctl?.zoom(1.2f); true }
+                    Key.Minus, Key.NumPadSubtract -> { ctl?.zoom(1f / 1.2f); true }
+                    Key.Zero, Key.R -> { ctl?.resetViewNow(); true }
+                    Key.One -> { arrange(StarFieldArrangement.FOLDER); true }
+                    Key.Two -> { arrange(StarFieldArrangement.TAG); true }
+                    Key.Three -> { arrange(StarFieldArrangement.TIME); true }
+                    Key.Spacebar -> { triggerStarVoice(); true }
+                    Key.Enter, Key.NumPadEnter -> {
+                        if (previewCard.isShowing) previewCard.answer(true)
+                        else ctl?.deck?.current?.let { ctl.toggleSize(it) }
+                        true
+                    }
+                    Key.E -> if (hasCmd) {
+                        ctl?.deck?.current?.let { ctl.edit(it) }
+                        true
+                    } else false
+                    Key.P -> if (!hasCmd) {
+                        ctl?.deck?.current?.let { ctl.toggleAnchor(it) }
+                        true
+                    } else false
+                    Key.Tab -> {
+                        val nextIdx = StarFieldControllerMath.pickNextStarIndex(
+                            s?.data?.graph,
+                            s?.selected,
+                            reverse = event.isShiftPressed,
+                        )
+                        if (nextIdx != null) ctl?.summonAndSelect(nextIdx)
+                        true
+                    }
+                    else -> false
+                }
+            },
+    ) {
     SpatialView(
-        modifier = Modifier.fillMaxSize().pointerInput(Unit) {
-            StarInitialPassPointerInput(this).detectSpatialPointerEvent(context, TargetEntity.any()) { list ->
-                val inp = input
-                for (info in list) {
-                    val stagePt = toStageV3(info.x, info.y, info.z)
-                    val fallbackPt = stagePt ?: scene?.head?.let { it + (scene?.headForward ?: V3.FORWARD) } ?: V3.FORWARD
-                    when {
-                        info.isDownEvent() -> {
-                            inp?.systemDown(info.pointerId.value, info.targetedEntity, fallbackPt, clock())
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(Unit) {
+                StarInitialPassPointerInput(this).detectSpatialPointerEvent(context, TargetEntity.any()) { list ->
+                    val inp = input
+                    for (info in list) {
+                        val isRayOrPointer = info.kind == InteractionKind.RayBasedPinch || info.kind == InteractionKind.Pointer
+                        val stagePt = toStageV3(info.x, info.y, info.z)
+                        val fallbackPt = stagePt ?: scene?.head?.let { it + (scene?.headForward ?: V3.FORWARD) } ?: V3.FORWARD
+                        when {
+                            info.isDownEvent() -> {
+                                inp?.systemDown(info.pointerId.value, info.targetedEntity, fallbackPt, clock(), isRayOrPointer)
+                            }
+                            info.isUpEvent() -> {
+                                inp?.systemUp(info.pointerId.value)
+                                inp?.pointerHover(info.targetedEntity, clock(), isRayOrPointer)
+                            }
+                            info.pressed -> {
+                                val pt = stagePt ?: continue
+                                inp?.pointerMove(info.pointerId.value, pt, clock(), isRayOrPointer)
+                            }
+                            else -> {
+                                inp?.pointerHover(info.targetedEntity, clock(), isRayOrPointer)
+                            }
                         }
-                        info.isUpEvent() -> {
-                            inp?.systemUp(info.pointerId.value)
-                            inp?.pointerHover(info.targetedEntity, clock())
-                        }
-                        info.pressed -> {
-                            val pt = stagePt ?: continue
-                            inp?.pointerMove(info.pointerId.value, pt, clock())
-                        }
-                        else -> {
-                            inp?.pointerHover(info.targetedEntity, clock())
+                    }
+                    false
+                }
+            }
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val ev = awaitPointerEvent(PointerEventPass.Main)
+                        if (ev.type == PointerEventType.Scroll) {
+                            val dy = ev.changes.firstOrNull()?.scrollDelta?.y ?: 0f
+                            if (abs(dy) > 1e-4f) {
+                                controller?.zoom(exp(-dy * 0.14f))
+                                ev.changes.forEach { it.consume() }
+                            }
                         }
                     }
                 }
-                false
-            }
-        },
+            },
     ) { content, _ ->
         viewContent = content
         val origin = Entity().apply { setName("starfield.root") }
@@ -691,18 +880,31 @@ private fun StarFieldContent(repo: VaultRepository, selectPath: String?, session
         dockDrawerEntity.components.set(dockDrawerComp)
         reflectionEntity.components.set(reflectionComp)
         messageEntity.components.set(messageComp)
+        consentEntity.components.set(consentComp)
         previewCard.entity.components.set(previewComp)
         canvasNotice.entity.components.set(noticeComp)
         tagFloatSlots.forEachIndexed { k, t -> t.entity.components.set(tagFloatComps[k]); origin.addChild(t.entity) }
         guidePanel.components.set(guideComp)
-        origin.addChild(palmEntity); origin.addChild(companionEntity); origin.addChild(dockDrawerEntity); origin.addChild(reflectionEntity); origin.addChild(messageEntity)
+        origin.addChild(palmEntity); origin.addChild(companionEntity); origin.addChild(dockDrawerEntity); origin.addChild(reflectionEntity); origin.addChild(messageEntity); origin.addChild(consentEntity)
         origin.addChild(previewCard.entity); origin.addChild(guidePanel); origin.addChild(canvasNotice.entity)
         root = origin
+    }
     }
 
     LaunchedEffect(root) {
         val origin = root ?: return@LaunchedEffect
-        val reduce = withContext(Dispatchers.IO) { starProp("debug.fuan.star.reduce") == "1" } || reduceMotionSetting(context)
+        val (reduceProp, gazeProp, palmProp) = if (DebugProps.isDebuggable(context)) {
+            withContext(Dispatchers.IO) {
+                Triple(
+                    DebugProps.get(context, "debug.fuan.star.reduce"),
+                    DebugProps.get(context, "debug.fuan.star.gaze"),
+                    DebugProps.get(context, "debug.fuan.star.palm"),
+                )
+            }
+        } else {
+            Triple("", "", "")
+        }
+        val reduce = reduceProp == "1" || reduceMotionSetting(context)
         val pose = withTimeoutOrNull(2_000) {
             var p = hmd.latestData?.hmdPose
             while (p == null || (p.position.x == 0f && p.position.y == 0f && p.position.z == 0f)) { delay(30); p = hmd.latestData?.hmdPose }
@@ -730,121 +932,163 @@ private fun StarFieldContent(repo: VaultRepository, selectPath: String?, session
             }
         }
         loadingText = null
+        if (!isActive || runtimeTornDown) {
+            startupBitmaps.recycle()
+            return@LaunchedEffect
+        }
         val startupResources = startupBitmaps.upload()
         val texture = startupResources.atlas
         atlasTex = texture
-        val s = StarFieldScene(
-            texture,
-            StarScenePanels(titleSlots, groupSlots, gatherSlots, putBackSlots, metersPerDp),
-            startupResources.domeMesh,
-            startupResources.domeTexture,
-            startupResources.starSurface,
-            startupResources.starNormal,
-        )
-        origin.addChild(s.origin)
-        val ctl = StarFieldController(repo, s, cardSlots, scope, clock, exit)
-        ctl.reduceMotion = reduce
-        ctl.audio = audio
-        val inp = StarFieldInput(ctl, s)
-        inp.force = StarGazeForce.of(withContext(Dispatchers.IO) { starProp("debug.fuan.star.gaze") })
-        inp.pinPalm = withContext(Dispatchers.IO) { starProp("debug.fuan.star.palm") } == "1"
-        ctl.gazeRayProvider = { inp.gaze?.let { it.origin to it.direction } }
-
-        s.buildSky(head)
-        s.startSky(clock())
-        ctl.start(data, head, forward, selectPath)
-        if (data.graph.count == 0) {
-            emptyVault = true
-            messageEntity.enabled = true
-            val at = head + V3(forward.x, 0f, forward.z).normalized() * 1.3f
-            messageEntity.place(at, facing(at, head).first, 0f, s.ptScale)
-        } else {
-            messageEntity.enabled = false
-            enteredAt = clock()
-            if (!runtimeTornDown) {
-                audio.playEnter()
-                audio.startAmbient()
-            }
-        }
-
-        // 随身极简 Dock 初始位置与懒跟随初始化（前方 0.84 m、低于眼睛 0.42 m）
-        val flat = V3(forward.x, 0f, forward.z).normalized().let { if (it.lengthSquared() < 0.5f) V3.FORWARD else it }
-        val initYaw = atan2(-flat.x, -flat.z)
-        dockTargetYaw = initYaw
-        dockCurYaw = initYaw
-        val cp = head + flat * 0.84f + V3(0f, -0.42f, 0f)
-        dockPos = cp
-        val (cy, cpitch) = facing(cp, head)
-        val pillOffset = V3(0f, -24f * 0.82f / 1360f, 0f)
-        companionEntity.place(cp + pillOffset, cy, cpitch, s.ptScale * 0.82f)
-
-        ctl.panelBoxes = { h ->
-            val out = ArrayList<com.fuan.notes.core.starfield.StarAngularBox>()
-            val curF = s.headForward
-            val curFlat = V3(curF.x, 0f, curF.z).let { if (it.lengthSquared() < 1e-6f) V3.FORWARD else it.normalized() }
-            val curDock = dockPos ?: (h + curFlat * 0.84f + V3(0f, -0.42f, 0f))
-            val pillH = StarPanelSizes.DockPillH.value
-            val pillCenter = curDock + pillOffset
-            out += com.fuan.notes.core.starfield.StarFieldFront.box(
-                pillCenter,
-                StarPanelSizes.DockPillW.value * 0.82f / 1360f,
-                pillH * 0.82f / 1360f,
-                h,
+        val s = try {
+            StarFieldScene(
+                texture,
+                StarScenePanels(titleSlots, groupSlots, gatherSlots, putBackSlots, metersPerDp),
+                startupResources.domeMesh,
+                startupResources.domeTexture,
+                startupResources.starSurface,
+                startupResources.starNormal,
             )
-            if (dockMenuOpen) {
-                val dp = dockDrawerPos ?: (curDock + V3(0f, 138f * 0.82f / 1360f, 0f))
+        } catch (error: Throwable) {
+            listOf(
+                startupResources.domeMesh,
+                startupResources.domeTexture,
+                startupResources.starSurface,
+                startupResources.starNormal,
+            ).forEach { runCatching { it.close() } }
+            throw error
+        }
+        scene = s
+        try {
+            origin.addChild(s.origin)
+            val ctl = StarFieldController(repo, s, cardSlots, scope, clock, exit)
+            ctl.reduceMotion = reduce
+            ctl.audio = audio
+            val inp = StarFieldInput(ctl, s)
+            if (gazeProp.isNotEmpty()) {
+                inp.force = StarGazeForce.of(gazeProp)
+            }
+            if (palmProp == "1") {
+                inp.pinPalm = true
+            }
+            ctl.gazeRayProvider = { inp.gaze?.let { it.origin to it.direction } }
+
+            s.buildSky(head)
+            s.startSky(clock())
+            ctl.start(data, head, forward, selectPath)
+            if (data.graph.count == 0) {
+                emptyVault = true
+                messageEntity.enabled = true
+                val at = head + V3(forward.x, 0f, forward.z).normalized() * 1.3f
+                messageEntity.place(at, facing(at, head).first, 0f, s.ptScale)
+            } else {
+                messageEntity.enabled = false
+                enteredAt = clock()
+                if (!runtimeTornDown) {
+                    audio.playEnter()
+                    audio.startAmbient()
+                }
+            }
+
+            // 随身极简 Dock 初始位置与懒跟随初始化（前方 0.84 m、低于眼睛 0.42 m）
+            val flat = V3(forward.x, 0f, forward.z).normalized().let { if (it.lengthSquared() < 0.5f) V3.FORWARD else it }
+            val initYaw = atan2(-flat.x, -flat.z)
+            dockTargetYaw = initYaw
+            dockCurYaw = initYaw
+            val cp = head + flat * 0.84f + V3(0f, -0.42f, 0f)
+            dockPos = cp
+            val (cy, cpitch) = facing(cp, head)
+            val pillOffset = V3(0f, -24f * 0.82f / 1360f, 0f)
+            val dockDrawerUpOffset = (28f + StarPanelSizes.DockDrawerH.value / 2f) * 0.82f / 1360f
+            companionEntity.place(cp + pillOffset, cy, cpitch, s.ptScale * 0.82f)
+
+            ctl.panelBoxes = { h ->
+                val out = ArrayList<com.fuan.notes.core.starfield.StarAngularBox>()
+                val curF = s.headForward
+                val curFlat = V3(curF.x, 0f, curF.z).let { if (it.lengthSquared() < 1e-6f) V3.FORWARD else it.normalized() }
+                val curDock = dockPos ?: (h + curFlat * 0.84f + V3(0f, -0.42f, 0f))
+                val pillH = StarPanelSizes.DockPillH.value
+                val pillCenter = curDock + pillOffset
                 out += com.fuan.notes.core.starfield.StarFieldFront.box(
-                    dp,
-                    StarPanelSizes.DockDrawerW.value * 0.82f / 1360f,
-                    StarPanelSizes.DockDrawerH.value * 0.82f / 1360f,
+                    pillCenter,
+                    StarPanelSizes.DockPillW.value * 0.82f / 1360f,
+                    pillH * 0.82f / 1360f,
                     h,
                 )
+                if (dockMenuOpen) {
+                    val dp = dockDrawerPos ?: (curDock + V3(0f, dockDrawerUpOffset, 0f))
+                    out += com.fuan.notes.core.starfield.StarFieldFront.box(
+                        dp,
+                        StarPanelSizes.DockDrawerW.value * 0.82f / 1360f,
+                        StarPanelSizes.DockDrawerH.value * 0.82f / 1360f,
+                        h,
+                    )
+                }
+                if (ctl.reflectionText != null) {
+                    val rp = reflectionPos ?: (h + curFlat * 1.08f + V3(0f, -0.32f, 0f))
+                    val measuredH = reflectionMeasuredHeightDp.coerceIn(
+                        StarPanelSizes.ReflectionMinH.value,
+                        StarPanelSizes.ReflectionMaxH.value,
+                    )
+                    val (ry, rpitch) = facing(rp, h)
+                    val panelUp = V3(-sin(ry) * sin(rpitch), cos(rpitch), -cos(ry) * sin(rpitch))
+                    val center = rp + panelUp * (measuredH * 0.5f / 1360f)
+                    out += com.fuan.notes.core.starfield.StarFieldFront.box(
+                        center,
+                        StarPanelSizes.ReflectionW.value / 1360f,
+                        measuredH / 1360f,
+                        h,
+                    )
+                }
+                inp.palmPlacement?.let { pp ->
+                    val k = com.fuan.notes.core.starfield.StarFieldPalm.SCALE / 1360f
+                    out += com.fuan.notes.core.starfield.StarFieldFront.box(pp.position, StarPanelSizes.PalmW.value * k, StarPanelSizes.PalmH.value * k, h)
+                }
+                if (messageEntity.enabled) {
+                    out += com.fuan.notes.core.starfield.StarFieldFront.box(messageEntity.tc().position.v3(), 520f / 1360f, 200f / 1360f, h)
+                }
+                if (consentEntity.enabled) {
+                    out += com.fuan.notes.core.starfield.StarFieldFront.box(consentEntity.tc().position.v3(), 560f / 1360f, 400f / 1360f, h)
+                }
+                out
             }
-            if (ctl.reflectionText != null) {
-                val rp = reflectionPos ?: (h + curFlat * 1.08f + V3(0f, -0.22f, 0f))
-                out += com.fuan.notes.core.starfield.StarFieldFront.box(rp, StarPanelSizes.ReflectionW.value / 1360f, StarPanelSizes.ReflectionH.value / 1360f, h)
-            }
-            inp.palmPlacement?.let { pp ->
-                val k = com.fuan.notes.core.starfield.StarFieldPalm.SCALE / 1360f
-                out += com.fuan.notes.core.starfield.StarFieldFront.box(pp.position, StarPanelSizes.PalmW.value * k, StarPanelSizes.PalmH.value * k, h)
-            }
-            if (messageEntity.enabled) {
-                out += com.fuan.notes.core.starfield.StarFieldFront.box(messageEntity.tc().position.v3(), 520f / 1360f, 200f / 1360f, h)
-            }
-            out
-        }
 
-        val gl = StarGuideLight(texture, s, guidePanel, silk) { SoundPrefs.enabled }
-        gl.reduceMotion = reduce
-        gl.onWaveBurst = { audio.playPulse() }
-        origin.addChild(gl.audio)
-        origin.addChild(gl.waveEntity)
-        s.waves = gl.waves
-        fun centroid(paths: Collection<String>): V3? {
-            val ps = paths.mapNotNull { s.rootPosition(it) }
-            return if (ps.isEmpty()) null else ps.fold(V3.ZERO) { a, p -> a + p } / ps.size.toFloat()
+            val gl = StarGuideLight(texture, s, guidePanel, silk) { SoundPrefs.enabled }
+            guide = gl
+            gl.reduceMotion = reduce
+            gl.onWaveBurst = { audio.playPulse() }
+            origin.addChild(gl.audio)
+            origin.addChild(gl.waveEntity)
+            s.waves = gl.waves
+            fun centroid(paths: Collection<String>): V3? {
+                val ps = paths.mapNotNull { s.rootPosition(it) }
+                return if (ps.isEmpty()) null else ps.fold(V3.ZERO) { a, p -> a + p } / ps.size.toFloat()
+            }
+            gl.target = { centroid(s.pulledPaths) }
+            gl.resolve = { paths -> centroid(paths.ifEmpty { s.pulledPaths }) }
+            gl.previewShowing = { ctl.previewShowing }
+            gl.dockDrawerOpen = { dockMenuOpen }
+            previewCard.reduceMotion = reduce
+            ctl.previewCard = previewCard
+            canvasNotice.reduceMotion = reduce
+            canvasNotice.onOpen = { path -> ctl.openCanvas(path) }
+            canvasNotice.onUndo = { ctl.undoCanvas() }
+            ctl.canvasNotice = canvasNotice
+            ctl.tagFloats = StarTagFloats(tagFloatSlots) { s.ptScale }.also { it.reduceMotion = reduce }
+            val aiCtl = StarAiController(context, ctl, repo)
+            ctl.ai = aiCtl
+            ai = aiCtl
+            controller = ctl
+            input = inp
+            if (!runtimeTornDown && StarFieldLauncher.isSessionOwner(sessionId)) {
+                StarFieldLauncher.actions = ctl
+            }
+            StarPermissions.requestMissing(context)
+        } catch (ce: CancellationException) {
+            if (scene !== s) {
+                runCatching { s.dispose() }
+            }
+            throw ce
         }
-        gl.target = { centroid(s.pulledPaths) }
-        gl.resolve = { paths -> centroid(paths.ifEmpty { s.pulledPaths }) }
-        gl.previewShowing = { ctl.previewShowing }
-        previewCard.reduceMotion = reduce
-        ctl.previewCard = previewCard
-        canvasNotice.reduceMotion = reduce
-        canvasNotice.onOpen = { path -> ctl.openCanvas(path) }
-        canvasNotice.onUndo = { ctl.undoCanvas() }
-        ctl.canvasNotice = canvasNotice
-        ctl.tagFloats = StarTagFloats(tagFloatSlots) { s.ptScale }.also { it.reduceMotion = reduce }
-        val aiCtl = StarAiController(context, ctl, repo)
-        ctl.ai = aiCtl
-        guide = gl
-        ai = aiCtl
-        scene = s
-        controller = ctl
-        input = inp
-        if (!runtimeTornDown && StarFieldLauncher.isSessionOwner(sessionId)) {
-            StarFieldLauncher.actions = ctl
-        }
-        StarPermissions.requestMissing(context)
     }
 
     LaunchedEffect(scene) {
@@ -852,6 +1096,7 @@ private fun StarFieldContent(repo: VaultRepository, selectPath: String?, session
         val origin = root ?: return@LaunchedEffect
         var lastFrame = clock()
         var handsRestarted = false
+        var wasLeftStickMoving = false
         while (isActive) {
             withFrameNanos { }
             val ctl = controller ?: continue
@@ -902,6 +1147,103 @@ private fun StarFieldContent(repo: VaultRepository, selectPath: String?, session
             }
             val frameDt = (now - lastFrame).coerceIn(0.0, 0.1).toFloat()
             lastFrame = now
+
+            // 手柄 6DoF 按键、双握旋转缩放与双摇杆驱动（独立于手部追踪会话，不污染捏合手势）
+            val ctrlAct = latestControllerAction.get()
+            if (ctrlAct != null && !exiting && !runtimeTornDown) {
+                val btnEvents = buttonTracker.update(
+                    now,
+                    StarControllerButtonSnapshot(
+                        aPressed = ctrlAct.right.aButtonPressed,
+                        xPressed = ctrlAct.left.xButtonPressed,
+                        bPressed = ctrlAct.right.bButtonPressed,
+                        yPressed = ctrlAct.left.yButtonPressed,
+                    ),
+                )
+                if (btnEvents.backPressed && backDebounce.tryConsume(SystemClock.uptimeMillis())) {
+                    handleStarBack()
+                }
+                if (btnEvents.aPressed) {
+                    if (previewCard.isShowing) previewCard.answer(true) else triggerStarVoice()
+                }
+                if (btnEvents.xShortPressed) {
+                    dockMenuOpen = !dockMenuOpen
+                }
+                if (btnEvents.xLongPressed) {
+                    ctl.resetViewNow()
+                }
+
+                val dualGrip = ctrlAct.left.gripPressed && ctrlAct.right.gripPressed
+                if (dualGrip) {
+                    val ctrlPose = runCatching { controllers.latestData }.getOrNull()
+                    fun gripPoint(raw: Vector3?): V3? {
+                        if (raw == null || !raw.x.isFinite() || !raw.y.isFinite() || !raw.z.isFinite()) return null
+                        if (raw.x == 0f && raw.y == 0f && raw.z == 0f) return null
+                        return origin.convertPositionFrom(raw, null).v3()
+                    }
+                    inp.controllerTwoHandGrip(now, head, gripPoint(ctrlPose?.left?.position), gripPoint(ctrlPose?.right?.position))
+                } else {
+                    inp.controllerTwoHandGrip(now, head, null, null)
+                }
+
+                val lx = StarFieldControllerMath.applyDeadzone(ctrlAct.left.thumbstickValue.x)
+                val ly = StarFieldControllerMath.applyDeadzone(ctrlAct.left.thumbstickValue.y) * StarFieldControllerMath.STICK_Y_SIGN
+                val leftStickMoving = lx != 0f || ly != 0f
+                if (lx != 0f) {
+                    ctl.cancelPoseAnim()
+                    inp.stopInertia()
+                    s.seaPose = StarFieldPoseMath.rotated(s.seaPose, head, -lx * 65f * DEG * frameDt)
+                }
+                if (ly != 0f) {
+                    if (inp.isDraggingFront) {
+                        inp.adjustFrontDragDepth(ly * 0.75f * frameDt, now)
+                    } else {
+                        ctl.cancelPoseAnim()
+                        inp.stopInertia()
+                        s.seaPose = StarFieldPoseMath.scaled(s.seaPose, head, exp(ly * 0.85f * frameDt), s.scaleRange())
+                    }
+                }
+                if (wasLeftStickMoving && !leftStickMoving) {
+                    s.resizeHits()
+                }
+                wasLeftStickMoving = leftStickMoving
+
+                val rx = StarFieldControllerMath.applyDeadzone(ctrlAct.right.thumbstickValue.x)
+                val ry = StarFieldControllerMath.applyDeadzone(ctrlAct.right.thumbstickValue.y) * StarFieldControllerMath.STICK_Y_SIGN
+                if (ry != 0f) {
+                    val deltaPx = -ry * 900f * frameDt
+                    if (ctl.reflectionText != null) {
+                        reflectionScroll.dispatchRawDelta(deltaPx)
+                    } else {
+                        val activeReadPath = s.gazedCardPath?.takeIf { ctl.deck.card(it)?.size == StarFieldCardSize.READING }
+                            ?: ctl.deck.current?.takeIf { ctl.deck.card(it)?.size == StarFieldCardSize.READING }
+                            ?: ctl.deck.paths.firstOrNull { ctl.deck.card(it)?.size == StarFieldCardSize.READING }
+                        activeReadPath?.let { p -> StarCardScroll.lists[p]?.dispatchRawDelta(deltaPx) }
+                    }
+                }
+                if (rx != 0f && dockMenuOpen) {
+                    when (ctl.arrangement) {
+                        StarFieldArrangement.FOLDER -> if (ctl.folderNames.isNotEmpty()) {
+                            filterScroll.dispatchRawDelta(rx * 900f * frameDt)
+                        }
+                        StarFieldArrangement.TAG -> if (ctl.tagOptions.isNotEmpty()) {
+                            filterScroll.dispatchRawDelta(rx * 900f * frameDt)
+                        }
+                        StarFieldArrangement.TIME -> if (ctl.timeBounds != null) {
+                            val cur = ctl.timeCursorProgress ?: 0.5f
+                            ctl.scrubTime((cur + rx * 0.45f * frameDt).coerceIn(0f, 1f))
+                        }
+                    }
+                }
+            } else {
+                buttonTracker.reset()
+                inp.controllerTwoHandGrip(now, head, null, null)
+                if (wasLeftStickMoving) {
+                    wasLeftStickMoving = false
+                    s.resizeHits()
+                }
+            }
+
             previewCard.tick(frameDt)
             canvasNotice.tick(now, frameDt)
             ctl.tagFloats?.tick(now, head)
@@ -926,7 +1268,7 @@ private fun StarFieldContent(repo: VaultRepository, selectPath: String?, session
             dockDrawerEntity.enabled = dockMenuOpen
             if (dockMenuOpen) {
                 val panelUp = V3(-sin(dy) * sin(dp), cos(dp), -cos(dy) * sin(dp))
-                val nextDrawer = nextDock + panelUp * (138f * 0.82f / 1360f)
+                val nextDrawer = nextDock + panelUp * ((28f + StarPanelSizes.DockDrawerH.value / 2f) * 0.82f / 1360f)
                 dockDrawerPos = nextDrawer
                 val (dry, drp) = facing(nextDrawer, head)
                 dockDrawerEntity.place(nextDrawer, dry, drp, s.ptScale * 0.82f)
@@ -934,32 +1276,43 @@ private fun StarFieldContent(repo: VaultRepository, selectPath: String?, session
                 dockDrawerPos = null
             }
 
-            // 星夜回响浮卡：前下方 1.08 m、低于眼睛 0.22 m 平滑跟随
+            // 星夜回响浮卡：前下方 1.08 m、底部锚在眼睛下方 0.32 m 向上自适应延展
             val hasReflection = ctl.reflectionText != null
             if (reflectionEntity.enabled != hasReflection) reflectionEntity.enabled = hasReflection
             if (hasReflection) {
                 if (reflectionPos == null) {
                     reflectionTargetYaw = curHeadYaw
                     reflectionCurYaw = curHeadYaw
-                    reflectionPos = head + flatF * 1.08f + V3(0f, -0.22f, 0f)
+                    reflectionPos = head + flatF * 1.08f + V3(0f, -0.32f, 0f)
                 } else if (abs(StarGestureMath.wrap(curHeadYaw - reflectionTargetYaw)) > 45f * DEG) {
                     reflectionTargetYaw = curHeadYaw
                 }
                 val refK = if (ctl.reduceMotion) 1f else min(frameDt / 0.28f, 1f)
                 reflectionCurYaw += StarGestureMath.wrap(reflectionTargetYaw - reflectionCurYaw) * refK
                 val refDir = StarGestureMath.rotateY(V3.FORWARD, reflectionCurYaw)
-                val goalRef = head + refDir * 1.08f + V3(0f, -0.22f, 0f)
+                val goalRef = head + refDir * 1.08f + V3(0f, -0.32f, 0f)
                 val nextRef = (reflectionPos ?: goalRef) + (goalRef - (reflectionPos ?: goalRef)) * refK
                 reflectionPos = nextRef
                 val (ry, rp) = facing(nextRef, head)
                 reflectionEntity.place(nextRef, ry, rp, s.ptScale)
             } else {
                 reflectionPos = null
+                reflectionMeasuredHeightDp = StarPanelSizes.ReflectionMinH.value
             }
 
             val pp = inp.palmPlacement
             palmEntity.enabled = pp != null
             if (pp != null) palmEntity.place(pp.position, pp.yaw, pp.pitch, s.ptScale * com.fuan.notes.core.starfield.StarFieldPalm.SCALE)
+
+            val consentShowing = CloudAiConsent.hasPendingRequest
+            if (consentEntity.enabled != consentShowing) {
+                consentEntity.enabled = consentShowing
+                if (consentShowing) {
+                    val at = head + flatF * 1.10f + V3(0f, -0.04f, 0f)
+                    val (cy, cp) = facing(at, head)
+                    consentEntity.place(at, cy, cp, s.ptScale)
+                }
+            }
         }
     }
 
@@ -973,6 +1326,7 @@ private fun StarFieldContent(repo: VaultRepository, selectPath: String?, session
             when (e) {
                 is AgentEvent.Phase -> {
                     val p = e.phase
+                    if (p == AgentPhase.LISTENING) dockMenuOpen = false
                     if (p == AgentPhase.NOT_FOUND || p == AgentPhase.FAILED || p == AgentPhase.STOPPED) {
                         if (s.aiRelevance?.isEmpty() == true) s.setRelevance(null)
                         if (p == AgentPhase.STOPPED) ctl.stopMotion()
@@ -981,8 +1335,12 @@ private fun StarFieldContent(repo: VaultRepository, selectPath: String?, session
                 is AgentEvent.SearchStarted -> s.setRelevance(emptyMap())
                 is AgentEvent.Relevance -> s.setRelevance(e.levels.groupBy { it.path }.mapValues { (_, v) -> v.maxOf { it.level }.toFloat() })
                 is AgentEvent.Reading -> s.pulse(e.paths, now)
-                is AgentEvent.Reflection -> ctl.showReflection(e.text)
+                is AgentEvent.Reflection -> {
+                    dockMenuOpen = false
+                    ctl.showReflection(e.text)
+                }
                 is AgentEvent.RequestStarted -> {
+                    dockMenuOpen = false
                     canvasNotice.hide()
                     ctl.dismissReflection()
                 }
@@ -1007,8 +1365,9 @@ private fun StarFieldContent(repo: VaultRepository, selectPath: String?, session
     }
 
     LaunchedEffect(controller) {
+        if (!DebugProps.isDebuggable(context)) return@LaunchedEffect
         val ctl = controller ?: return@LaunchedEffect
-        val steps = withContext(Dispatchers.IO) { starProp("debug.fuan.star.steps") }
+        val steps = withContext(Dispatchers.IO) { DebugProps.get(context, "debug.fuan.star.steps") }
         if (steps.isNotEmpty()) StarFieldAutomation(ctl, input!!, scope, clock).run(steps)
     }
 
@@ -1072,12 +1431,6 @@ internal object StarPermissions {
         if (missing.isEmpty()) return
         context.findActivity()?.requestPermissions(missing.toTypedArray(), 4405)
     }
-}
-
-private tailrec fun Context.findActivity(): Activity? = when (this) {
-    is Activity -> this
-    is ContextWrapper -> baseContext.findActivity()
-    else -> null
 }
 
 class StarFieldAutomation(private val ctl: StarFieldController, private val input: StarFieldInput, private val scope: CoroutineScope, private val clock: () -> Double) {

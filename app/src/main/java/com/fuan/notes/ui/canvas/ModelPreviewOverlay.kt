@@ -56,6 +56,7 @@ import com.fuan.notes.ui.page.PageDialog
 import com.fuan.notes.ui.shell.ShellMetrics
 import com.fuan.notes.ui.tabletop.ModelLoadResult
 import com.fuan.notes.ui.tabletop.TabletopModelLoader
+import com.fuan.notes.ui.theme.FuanColors
 import com.pico.spatial.core.ecs.Entity
 import com.pico.spatial.core.ecs.TransformComponent
 import com.pico.spatial.core.math.Quat
@@ -80,9 +81,9 @@ import kotlinx.coroutines.isActive
 import kotlin.math.PI
 import kotlin.math.abs
 
-private val PreviewScrimColor = Color(0xD8101216)
-private val PreviewCardColor = Color(0xF0181B22)
-private val PreviewStageColor = Color(0xFF0E1015)
+private val PreviewScrimColor = FuanColors.PreviewScrim
+private val PreviewCardColor = FuanColors.DarkFloatingSurface.copy(alpha = 0.94f)
+private val PreviewStageColor = FuanColors.DarkStageBase
 
 private sealed interface ModelPreviewLoadState {
     data object Loading : ModelPreviewLoadState
@@ -110,6 +111,7 @@ fun ModelPreviewOverlay(
     val extLabel = VaultPaths.extension(dialog.modelPath).uppercase().ifBlank { "3D" }
 
     var yawDeg by remember(dialog.modelPath) { mutableFloatStateOf(20f) }
+    var previewScale by remember(dialog.modelPath) { mutableFloatStateOf(1f) }
     var autoRotate by remember(dialog.modelPath) { mutableStateOf(!reduceMotion) }
     var dragging by remember(dialog.modelPath) { mutableStateOf(false) }
     var loadState by remember(dialog.modelPath) { mutableStateOf<ModelPreviewLoadState>(ModelPreviewLoadState.Loading) }
@@ -145,15 +147,17 @@ fun ModelPreviewOverlay(
         }
     }
 
-    LaunchedEffect(yawDeg, yawEntity) {
+    LaunchedEffect(yawDeg, previewScale, yawEntity) {
         val node = yawEntity ?: return@LaunchedEffect
         if (!node.valid) return@LaunchedEffect
         val q = axisAngleY(yawDeg)
+        val scaleVec = Vector3(previewScale, previewScale, previewScale)
         val tc = node.components.get<TransformComponent>()
         if (tc != null) {
             tc.quaternion = q
+            tc.scaleVector = scaleVec
         } else {
-            node.components.set(TransformComponent(Vector3.ZERO, q, Vector3.ONE))
+            node.components.set(TransformComponent(Vector3.ZERO, q, scaleVec))
         }
     }
 
@@ -166,11 +170,39 @@ fun ModelPreviewOverlay(
             .focusRequester(focus)
             .focusable()
             .onPreviewKeyEvent { event ->
-                if (event.type == KeyEventType.KeyDown && event.key == Key.Escape) {
-                    onDismiss()
-                    true
-                } else {
-                    false
+                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                when (event.key) {
+                    Key.Escape -> {
+                        onDismiss()
+                        true
+                    }
+                    Key.DirectionLeft -> {
+                        autoRotate = false
+                        yawDeg = (yawDeg - 15f) % 360f
+                        true
+                    }
+                    Key.DirectionRight -> {
+                        autoRotate = false
+                        yawDeg = (yawDeg + 15f) % 360f
+                        true
+                    }
+                    Key.Spacebar -> {
+                        autoRotate = !autoRotate
+                        true
+                    }
+                    Key.Equals, Key.Plus, Key.NumPadAdd -> {
+                        previewScale = (previewScale * 1.18f).coerceIn(0.5f, 2.5f)
+                        true
+                    }
+                    Key.Minus, Key.NumPadSubtract -> {
+                        previewScale = (previewScale / 1.18f).coerceIn(0.5f, 2.5f)
+                        true
+                    }
+                    Key.Zero -> {
+                        previewScale = 1f
+                        true
+                    }
+                    else -> false
                 }
             }
             .pointerInput(Unit) {
@@ -178,6 +210,10 @@ fun ModelPreviewOverlay(
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
                         if (event.type == PointerEventType.Scroll) {
+                            val dy = event.changes.firstOrNull()?.scrollDelta?.y ?: 0f
+                            if (abs(dy) > 1e-4f) {
+                                previewScale = (previewScale * kotlin.math.exp(-dy * 0.12f)).coerceIn(0.5f, 2.5f)
+                            }
                             event.changes.forEach { it.consume() }
                         }
                     }
@@ -338,7 +374,7 @@ fun ModelPreviewOverlay(
                         Text(
                             state.message,
                             fontSize = 14.sp,
-                            color = Color(0xFFFF8A80),
+                            color = FuanColors.DangerTextDark,
                             modifier = Modifier.padding(horizontal = 20.dp),
                         )
                     }

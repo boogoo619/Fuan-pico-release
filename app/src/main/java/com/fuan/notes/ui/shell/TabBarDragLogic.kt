@@ -10,6 +10,7 @@ object TabBarDragLogic {
     const val LongPressMs = 260L
     const val SlopDp = 8f
     const val DragStartSlopDp = 4f
+    const val ArmDragStartSlopDp = 9f
     const val LiftDp = 16f
     const val LiftScale = 1.03f
     const val SwapHysteresisRatio = 0.56f
@@ -54,6 +55,16 @@ object TabBarDragLogic {
                 nextResidual = 0f,
             )
         }
+    }
+
+    /** 长按进入浮起态期间对水平微颤滤波累加，防止射线抖动把长按菜单误判成拖动。 */
+    fun accumulateArmedDelta(
+        rawDelta: Float,
+        residual: Float,
+        accumulated: Float,
+    ): Pair<Float, Float> {
+        val filtered = filterJitter(rawDelta, residual)
+        return (accumulated + filtered.outputDelta) to filtered.nextResidual
     }
 
     /**

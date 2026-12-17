@@ -51,7 +51,6 @@ dependencies {
     implementation(libs.spatial.ui.tracking)
     implementation(libs.spatial.ml.securemr)
     implementation(libs.spatial.ml.readback)
-    implementation(libs.androidx.ui.tooling)
     implementation(libs.androidx.annotation)
     implementation(libs.androidx.appcompat)
     implementation(libs.androidx.webkit)
@@ -60,7 +59,6 @@ dependencies {
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
-    debugImplementation(libs.androidx.ui.tooling.preview)
 }
 
 configurations.all {

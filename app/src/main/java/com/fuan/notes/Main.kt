@@ -7,7 +7,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.fuan.notes.app.DebugProps
 import com.fuan.notes.app.Fuan
 import com.fuan.notes.core.canvas.TabletopMath
 import com.fuan.notes.core.settings.NewWindowSide
@@ -177,16 +179,13 @@ private object TabletopDebug {
  */
 @Composable
 private fun TabletopDebugHook() {
+    val context = LocalContext.current
+    if (!DebugProps.isDebuggable(context)) return
     val navigator = LocalSpatialNavigator.current
     LaunchedEffect(Unit) {
         if (TabletopDebug.consumed) return@LaunchedEffect
         TabletopDebug.consumed = true
-        val prop = withContext(Dispatchers.IO) {
-            runCatching {
-                val p = Runtime.getRuntime().exec(arrayOf("getprop", "debug.fuan.tabletop"))
-                p.inputStream.bufferedReader().readText().trim().also { p.waitFor() }
-            }.getOrDefault("")
-        }
+        val prop = withContext(Dispatchers.IO) { DebugProps.get(context, "debug.fuan.tabletop") }
         if (prop.isEmpty()) return@LaunchedEffect
         snapshotFlow { Fuan.repository }.first { it != null && it.loaded }
         val repo = Fuan.repository ?: return@LaunchedEffect

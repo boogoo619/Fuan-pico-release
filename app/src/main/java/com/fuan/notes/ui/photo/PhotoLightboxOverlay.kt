@@ -42,6 +42,7 @@ fun PhotoLightboxOverlay(
     windowTheme: NoteTheme,
     windowWidth: Dp,
     aiOpen: Boolean,
+    aiInputFocused: Boolean = false,
     darkroomEnabled: Boolean,
     onToggleDarkroom: () -> Unit,
     useThemedBackdrop: Boolean,
@@ -72,9 +73,9 @@ fun PhotoLightboxOverlay(
             .pointerInput(Unit) {
                 awaitPointerEventScope {
                     while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val event = awaitPointerEvent(PointerEventPass.Final)
                         if (event.type == PointerEventType.Scroll) {
-                            event.changes.forEach { it.consume() }
+                            event.changes.forEach { if (!it.isConsumed) it.consume() }
                         }
                     }
                 }
@@ -94,6 +95,7 @@ fun PhotoLightboxOverlay(
             palette = palette,
             windowWidth = windowWidth,
             aiOpen = aiOpen,
+            aiInputFocused = aiInputFocused,
             darkroomEnabled = darkroomEnabled,
             onToggleDarkroom = onToggleDarkroom,
             onClose = onDismiss,

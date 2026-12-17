@@ -3,6 +3,7 @@ package com.fuan.notes.ui.photo
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -27,6 +28,7 @@ import com.fuan.notes.core.ai.uniqueNotePath
 import com.fuan.notes.core.vault.VaultPaths
 import com.fuan.notes.data.VaultRepository
 import com.fuan.notes.data.ai.AiServices
+import com.fuan.notes.data.ai.CloudAiConsent
 import com.fuan.notes.data.ai.VaultVisionService
 import com.fuan.notes.ui.common.InlineVoiceController
 import com.fuan.notes.ui.common.PhotoIntentContext
@@ -37,6 +39,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /** 从笔记/画布进入灯箱时的跨上下文处理路由结果。 */
@@ -167,6 +170,7 @@ internal class PhotoAiController(
     private var readJob: Job? = null
     private var inspectJob: Job? = null
     private var toastJob: Job? = null
+    private var disposed = false
 
     private val voice = InlineVoiceController(
         repo = repo,
@@ -240,53 +244,68 @@ internal class PhotoAiController(
     }
 
     fun toggleVoice() {
-        voice.press()
+        if (voice.active) {
+            voice.press()
+            return
+        }
+        CloudAiConsent.runWithConsent(context) {
+            if (!disposed) voice.press()
+        }
     }
 
     /** 检查拍摄模式并仅加载本地缓存（无缓存时不自动调模型）。 */
     private fun inspectPathQuietly(path: String) {
         inspectJob?.cancel()
         inspectJob = scope.launch {
-            val reader = VaultVisionService.readerFor(repo)
-            val mode = reader.inspectCaptureMode(path)
-            if (mode != null) captureModeByPath[path] = mode
-            if (historyByPath[path].isNullOrEmpty()) {
-                val cached = reader.readCachedOnly(path)
-                if (cached != null && currentPath == path && historyByPath[path].isNullOrEmpty()) {
-                    val isDoc = mode == "document" && cached.result.ocrText.isNotBlank()
-                    appendTurn(
-                        PhotoAiTurn(
-                            id = nextTurnId++,
-                            path = cached.path,
-                            label = if (isDoc) "提取文字" else "解读画面",
-                            isOcrOnly = isDoc,
-                            question = null,
-                            visionResult = cached.result,
-                        ),
-                        requestPath = path,
-                    )
+            try {
+                val reader = VaultVisionService.readerFor(repo)
+                val mode = reader.inspectCaptureMode(path)
+                if (mode != null) captureModeByPath[path] = mode
+                if (historyByPath[path].isNullOrEmpty()) {
+                    val cached = reader.readCachedOnly(path)
+                    if (cached != null && currentPath == path && historyByPath[path].isNullOrEmpty()) {
+                        val isDoc = mode == "document" && cached.result.ocrText.isNotBlank()
+                        appendTurn(
+                            PhotoAiTurn(
+                                id = nextTurnId++,
+                                path = cached.path,
+                                label = if (isDoc) "提取文字" else "解读画面",
+                                isOcrOnly = isDoc,
+                                question = null,
+                                visionResult = cached.result,
+                            ),
+                            requestPath = path,
+                        )
+                    }
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "inspectPathQuietly failed for $path", e)
             }
         }
     }
 
     fun submitQuickIntent(intent: PhotoQuickIntent) {
         val path = currentPath ?: return
-        when (intent.kind) {
-            PhotoQuickIntentKind.VISION_OCR -> runOcr(path, forceRefresh = false)
-            PhotoQuickIntentKind.VISION_ANALYZE -> {
-                val focus = if (intent.prompt == "解读画面") null else intent.prompt
-                runVisionOnly(
-                    path = path,
-                    label = intent.label,
-                    isOcrOnly = false,
-                    focus = focus,
-                    question = focus,
-                    forceRefresh = false,
-                )
-            }
-            PhotoQuickIntentKind.HOST_ACTION, PhotoQuickIntentKind.ORGANIZE_NEW_NOTE -> {
-                runWithHostOrVision(path, label = intent.label, intentText = intent.prompt, allowVisionFallback = false)
+        CloudAiConsent.runWithConsent(context) {
+            if (disposed || currentPath != path) return@runWithConsent
+            when (intent.kind) {
+                PhotoQuickIntentKind.VISION_OCR -> runOcr(path, forceRefresh = false)
+                PhotoQuickIntentKind.VISION_ANALYZE -> {
+                    val focus = if (intent.prompt == "解读画面") null else intent.prompt
+                    runVisionOnly(
+                        path = path,
+                        label = intent.label,
+                        isOcrOnly = false,
+                        focus = focus,
+                        question = focus,
+                        forceRefresh = false,
+                    )
+                }
+                PhotoQuickIntentKind.HOST_ACTION, PhotoQuickIntentKind.ORGANIZE_NEW_NOTE -> {
+                    runWithHostOrVision(path, label = intent.label, intentText = intent.prompt, allowVisionFallback = false)
+                }
             }
         }
     }
@@ -295,49 +314,55 @@ internal class PhotoAiController(
         val path = currentPath ?: return
         val q = rawText.trim()
         if (q.isEmpty()) return
-        questionInput = ""
-        val canRouteToHost = !isStandaloneWindow &&
-            hostRouter != null &&
-            (currentOrigin == PhotoLightboxOrigin.NOTE || currentOrigin == PhotoLightboxOrigin.CANVAS)
-        if (canRouteToHost) {
-            runWithHostOrVision(path, label = q.takeCodePoints(12), intentText = q, allowVisionFallback = true)
-        } else {
-            runVisionOnly(
-                path = path,
-                label = q.takeCodePoints(12),
-                isOcrOnly = false,
-                focus = q,
-                question = q,
-                forceRefresh = false,
-            )
+        CloudAiConsent.runWithConsent(context) {
+            if (disposed || currentPath != path) return@runWithConsent
+            questionInput = ""
+            val canRouteToHost = !isStandaloneWindow &&
+                hostRouter != null &&
+                (currentOrigin == PhotoLightboxOrigin.NOTE || currentOrigin == PhotoLightboxOrigin.CANVAS)
+            if (canRouteToHost) {
+                runWithHostOrVision(path, label = q.takeCodePoints(12), intentText = q, allowVisionFallback = true)
+            } else {
+                runVisionOnly(
+                    path = path,
+                    label = q.takeCodePoints(12),
+                    isOcrOnly = false,
+                    focus = q,
+                    question = q,
+                    forceRefresh = false,
+                )
+            }
         }
     }
 
     fun refreshCurrent() {
         val path = currentPath ?: return
-        val turn = currentTurn
-        if (turn == null) {
-            runVisionOnly(path, label = "解读画面", isOcrOnly = false, focus = null, question = null, forceRefresh = true)
-            return
-        }
-        when {
-            turn.isOcrOnly -> runOcr(path, forceRefresh = true)
-            !turn.question.isNullOrBlank() -> runVisionOnly(
-                path = path,
-                label = turn.label,
-                isOcrOnly = false,
-                focus = turn.question,
-                question = turn.question,
-                forceRefresh = true,
-            )
-            else -> runVisionOnly(
-                path = path,
-                label = "解读画面",
-                isOcrOnly = false,
-                focus = null,
-                question = null,
-                forceRefresh = true,
-            )
+        CloudAiConsent.runWithConsent(context) {
+            if (disposed || currentPath != path) return@runWithConsent
+            val turn = currentTurn
+            if (turn == null) {
+                runVisionOnly(path, label = "解读画面", isOcrOnly = false, focus = null, question = null, forceRefresh = true)
+                return@runWithConsent
+            }
+            when {
+                turn.isOcrOnly -> runOcr(path, forceRefresh = true)
+                !turn.question.isNullOrBlank() -> runVisionOnly(
+                    path = path,
+                    label = turn.label,
+                    isOcrOnly = false,
+                    focus = turn.question,
+                    question = turn.question,
+                    forceRefresh = true,
+                )
+                else -> runVisionOnly(
+                    path = path,
+                    label = "解读画面",
+                    isOcrOnly = false,
+                    focus = null,
+                    question = null,
+                    forceRefresh = true,
+                )
+            }
         }
     }
 
@@ -421,6 +446,11 @@ internal class PhotoAiController(
                 }
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "runVisionOnly failed for $path", e)
+                if (currentPath == path) {
+                    errorMessage = e.message?.takeIf { it.isNotBlank() } ?: "读图失败，请稍后重试"
+                }
             } finally {
                 loading = false
             }
@@ -525,6 +555,11 @@ internal class PhotoAiController(
                 }
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "runWithHostOrVision failed for $path", e)
+                if (currentPath == path) {
+                    errorMessage = e.message?.takeIf { it.isNotBlank() } ?: "读图处理失败，请稍后重试"
+                }
             } finally {
                 loading = false
             }
@@ -592,6 +627,7 @@ internal class PhotoAiController(
     }
 
     fun dispose() {
+        disposed = true
         voice.dispose()
         readJob?.cancel()
         inspectJob?.cancel()
@@ -599,6 +635,7 @@ internal class PhotoAiController(
     }
 
     companion object {
+        private const val TAG = "PhotoAiController"
         private const val MAX_TURNS_PER_PHOTO = 5
     }
 }
@@ -637,6 +674,7 @@ internal class StartPagePhotoAiController(
     private var lastIntent: String? = null
     private var lastOpenSettings: () -> Unit = {}
     private var organizeJob: Job? = null
+    private var disposed = false
 
     private val voice = InlineVoiceController(
         repo = repo,
@@ -654,7 +692,15 @@ internal class StartPagePhotoAiController(
 
     val voiceState: VoiceAgentRunner.State get() = voice.runnerState
     fun currentVoiceEndMode(): VoiceEndMode = voice.currentEndMode()
-    fun toggleVoice() = voice.press()
+    fun toggleVoice() {
+        if (voice.active) {
+            voice.press()
+            return
+        }
+        CloudAiConsent.runWithConsent(context) {
+            if (!disposed) voice.press()
+        }
+    }
 
     fun startOrganize(
         paths: List<String>,
@@ -697,69 +743,75 @@ internal class StartPagePhotoAiController(
             return
         }
 
-        val missing = buildList {
-            if (!config.isConfigured(AiService.LLM)) add("大模型")
-            if (!config.isVisionReady) add("视觉模型")
-        }
-        if (missing.isNotEmpty()) {
-            notify("请在设置 → AI 服务中配置${missing.joinToString("和")}", "去设置", onOpenSettings)
-            return
-        }
+        CloudAiConsent.runWithConsent(context) {
+            if (disposed) return@runWithConsent
+            AiServices.init(context)
+            val latestConfig = AiServices.config
+            val missing = buildList {
+                if (!latestConfig.isConfigured(AiService.LLM)) add("大模型")
+                if (!latestConfig.isVisionReady) add("视觉模型")
+            }
+            if (missing.isNotEmpty()) {
+                notify("请在设置 → AI 服务中配置${missing.joinToString("和")}", "去设置", onOpenSettings)
+                return@runWithConsent
+            }
 
-        lastPaths = validPaths
-        lastFolder = folderPath
-        lastIntent = cleanIntent
-        if (cleanIntent != null) intentInput = cleanIntent
-        lastOpenSettings = onOpenSettings
-        organizeJob?.cancel()
-        voice.stop()
-        adjustIntentMode = false
-        isOpen = true
-        busy = true
-        pendingDraft = null
-        errorMessage = null
-        progressText = "正在读取 ${validPaths.size} 张照片…"
+            lastPaths = validPaths
+            lastFolder = folderPath
+            lastIntent = cleanIntent
+            if (cleanIntent != null) intentInput = cleanIntent
+            lastOpenSettings = onOpenSettings
+            organizeJob?.cancel()
+            voice.stop()
+            adjustIntentMode = false
+            isOpen = true
+            busy = true
+            pendingDraft = null
+            errorMessage = null
+            progressText = "正在读取 ${validPaths.size} 张照片…"
 
-        organizeJob = scope.launch {
-            try {
-                val reader = VaultVisionService.readerFor(repo)
-                preferDocument = validPaths.any { reader.inspectCaptureMode(it) == "document" }
-                val session = VisionReadSession(reader)
-                val outcomes = session.preReadAll(validPaths, focus = cleanIntent)
-                val readings = mutableListOf<Pair<String, VisionResult>>()
-                for ((_, outcome) in outcomes) {
-                    when (outcome) {
-                        is VisionReadOutcome.Success -> readings += outcome.path to outcome.result
-                        VisionReadOutcome.NotConfigured -> {
-                            isOpen = false
-                            notify("请在设置 → AI 服务中配置视觉模型", "去设置", onOpenSettings)
-                            return@launch
-                        }
-                        is VisionReadOutcome.Failed -> {
-                            errorMessage = outcome.message
-                            return@launch
-                        }
-                        is VisionReadOutcome.NotFound -> {
-                            errorMessage = "找不到照片：${VaultPaths.fileName(outcome.requestedPath)}"
-                            return@launch
-                        }
-                        is VisionReadOutcome.LimitExceeded -> {
-                            errorMessage = outcome.message
-                            return@launch
+            organizeJob = scope.launch {
+                try {
+                    val reader = VaultVisionService.readerFor(repo)
+                    preferDocument = validPaths.any { reader.inspectCaptureMode(it) == "document" }
+                    val session = VisionReadSession(reader)
+                    val outcomes = session.preReadAll(validPaths, focus = cleanIntent)
+                    val readings = mutableListOf<Pair<String, VisionResult>>()
+                    for ((_, outcome) in outcomes) {
+                        when (outcome) {
+                            is VisionReadOutcome.Success -> readings += outcome.path to outcome.result
+                            VisionReadOutcome.NotConfigured -> {
+                                isOpen = false
+                                notify("请在设置 → AI 服务中配置视觉模型", "去设置", onOpenSettings)
+                                return@launch
+                            }
+                            is VisionReadOutcome.Failed -> {
+                                errorMessage = outcome.message
+                                return@launch
+                            }
+                            is VisionReadOutcome.NotFound -> {
+                                errorMessage = "找不到照片：${VaultPaths.fileName(outcome.requestedPath)}"
+                                return@launch
+                            }
+                            is VisionReadOutcome.LimitExceeded -> {
+                                errorMessage = outcome.message
+                                return@launch
+                            }
                         }
                     }
-                }
 
-                progressText = "正在按你的要求整理笔记…"
-                val draft = synthesizeDraft(config, readings, folderPath, cleanIntent)
-                pendingDraft = draft
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                errorMessage = e.message ?: "整理失败，请重试"
-            } finally {
-                busy = false
-                progressText = null
+                    progressText = "正在按你的要求整理笔记…"
+                    val draft = synthesizeDraft(latestConfig, readings, folderPath, cleanIntent)
+                    if (!coroutineContext.isActive || disposed || !isOpen) return@launch
+                    pendingDraft = draft
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    errorMessage = e.message ?: "整理失败，请重试"
+                } finally {
+                    busy = false
+                    progressText = null
+                }
             }
         }
     }
@@ -854,7 +906,7 @@ internal class StartPagePhotoAiController(
 3. 如有待办事项使用 `- [ ] `，如有代码或清单保留原格式；
 4. 不要在正文开头重复写一级标题，也不要在正文末尾写「标签：#xxx」（标签放到 JSON 的 tags 数组里），不要虚构图片里没有的信息。"""
 
-        val llmOutcome = runCatching {
+        val llmOutcome = try {
             val model = OpenAiChatModel(config)
             val turn = model.complete(
                 messages = listOf(
@@ -873,7 +925,12 @@ internal class StartPagePhotoAiController(
                 .filter { it.isNotEmpty() }
                 .let(FrontmatterTags::dedupe)
             if (title != null && content != null) Triple(title, content, tags) else null
-        }.getOrNull()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "synthesizeDraft LLM fallback", e)
+            null
+        }
 
         val fallbackTitle = readings.firstOrNull()?.second?.summary?.takeCodePoints(20)
             ?.ifBlank { null } ?: "拍照笔记"
@@ -926,7 +983,12 @@ internal class StartPagePhotoAiController(
     }
 
     fun dispose() {
+        disposed = true
         voice.dispose()
         organizeJob?.cancel()
+    }
+
+    private companion object {
+        private const val TAG = "StartPagePhotoAi"
     }
 }

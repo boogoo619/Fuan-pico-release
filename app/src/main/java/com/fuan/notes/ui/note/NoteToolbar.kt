@@ -86,6 +86,7 @@ import com.fuan.notes.ui.common.loadBitmap
 import com.fuan.notes.ui.matrix.MatrixPillState
 import com.fuan.notes.ui.page.PageState
 import com.fuan.notes.ui.starfield.StarIcons
+import com.fuan.notes.ui.theme.FuanColors
 import com.pico.spatial.ui.design.Button
 import com.pico.spatial.ui.design.ButtonDefaults
 import com.pico.spatial.ui.design.HorizontalDivider
@@ -139,7 +140,7 @@ private object NotePopoverTokens {
     val InsertNotesHeight = 264.dp
     val InsertImagesHeight = 208.dp
     val CloseButtonSize = 44.dp
-    val MatrixGreen = Color(0xFF18D97A)
+    val MatrixGreen = FuanColors.MatrixEggGreen
 }
 
 /**
@@ -181,7 +182,9 @@ fun NoteToolbar(
     val shouldDim = panel == NotePanel.Backlinks || panel == NotePanel.Insert || panel == NotePanel.More
     LaunchedEffect(shouldDim) { onDimBackdropChange(shouldDim) }
     DisposableEffect(ctrl) {
+        ctrl.onDismissToolbarPanel = { panel = null }
         onDispose {
+            ctrl.onDismissToolbarPanel = null
             ctrl.toolbarPanelOpen = false
             onDimBackdropChange(false)
         }
@@ -1062,7 +1065,7 @@ private fun BacklinksPanel(
     val targetTitle = remember(path) { VaultPaths.title(path) }
     val listState = rememberLazyListState()
     val highlightColor = palette.accentLink
-    val snippetColor = if (palette.isPaper) palette.secondary else Color(0xFF1C1C1C).copy(alpha = 0.68f)
+    val snippetColor = if (palette.isPaper) palette.secondary else FuanColors.DarkInk.copy(alpha = 0.68f)
 
     ToolbarPopoverFrame(
         title = "反链",

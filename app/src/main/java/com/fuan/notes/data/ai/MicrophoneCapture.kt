@@ -54,26 +54,49 @@ object MicrophoneCapture {
                 return@callbackFlow
             }
             val stopped = AtomicBoolean(false)
-            rec.startRecording()
+            val released = AtomicBoolean(false)
+            try {
+                rec.startRecording()
+            } catch (e: Exception) {
+                if (released.compareAndSet(false, true)) {
+                    runCatching { rec.release() }
+                }
+                close(e)
+                return@callbackFlow
+            }
             val reader = launch(Dispatchers.IO) {
                 val buf = ByteArray(CHUNK_BYTES)
+                var readError: Int? = null
                 try {
                     while (isActive && !stopped.get()) {
                         var off = 0
-                        while (off < CHUNK_BYTES && !stopped.get()) {
+                        while (off < CHUNK_BYTES && isActive && !stopped.get()) {
                             val n = rec.read(buf, off, CHUNK_BYTES - off)
-                            if (n < 0) { stopped.set(true); break }
+                            if (n < 0) {
+                                if (!stopped.getAndSet(true)) {
+                                    readError = n
+                                }
+                                break
+                            }
                             off += n
                         }
                         if (off == CHUNK_BYTES) trySend(buf.copyOf())
                     }
                 } finally {
-                    rec.release()
+                    if (released.compareAndSet(false, true)) {
+                        runCatching { rec.stop() }
+                        runCatching { rec.release() }
+                    }
+                    readError?.let { code ->
+                        close(IllegalStateException("AudioRecord read error: $code"))
+                    }
                 }
             }
             awaitClose {
                 stopped.set(true)
-                runCatching { rec.stop() }   // 让阻塞的 read 返回，读线程收尾时释放
+                if (!released.get()) {
+                    runCatching { rec.stop() }   // 让阻塞的 read 返回，读线程收尾时释放
+                }
                 reader.cancel()
             }
         }.flowOn(Dispatchers.IO)

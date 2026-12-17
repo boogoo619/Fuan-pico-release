@@ -3,6 +3,8 @@ package com.fuan.notes.ui.canvas
 import android.util.Log
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.platform.LocalContext
+import com.fuan.notes.app.DebugProps
 import com.fuan.notes.core.ai.AgentEvent
 import com.fuan.notes.core.ai.AgentOutcome
 import com.fuan.notes.core.ai.AgentPhase
@@ -22,19 +24,13 @@ internal fun stripTitle(text: String): String {
     return lines.joinToString("\n")
 }
 
-/** 读系统属性（`SystemProperties` 是隐藏接口，用 getprop 命令读）。 */
-private fun canvasProp(key: String): String = runCatching {
-    val p = Runtime.getRuntime().exec(arrayOf("getprop", key))
-    p.inputStream.bufferedReader().readText().trim().also { p.waitFor() }
-}.getOrDefault("")
-
 /** 同一个值只跑一次（切走再回来不重跑）。 */
 private object CanvasAutomationMemo {
     var lastSay: String? = null
 }
 
 /**
- * 画布 AI 的调试开关（模拟器上不能说话，用它走真机同一条路截图自查；都缺省关闭）：
+ * 画布 AI 的调试开关（仅 Debuggable 构建生效；模拟器上不能说话，用它走真机同一条路截图自查；都缺省关闭）：
  * - `debug.fuan.canvas.say "分一下类@5|#undo@3"`：画布打开后第 5 秒让真的 AI 跑这句话（要 AI 服务配齐）；多句用 `|` 隔开，
  *   秒数是等上一句跑完后再等多久；`#undo` 按一次底栏的「撤销」。同一个值只跑一次。
  * - `debug.fuan.canvas.select "id,id"`：配合 say，先选中这些对象（多个时进选择模式）作为 AI 的范围。
@@ -43,9 +39,15 @@ private object CanvasAutomationMemo {
  */
 @Composable
 internal fun CanvasAiAutomation(state: CanvasState, ai: CanvasAiController) {
+    val context = LocalContext.current
+    if (!DebugProps.isDebuggable(context)) return
     LaunchedEffect(ai) {
         val (say, select, reduce) = withContext(Dispatchers.IO) {
-            Triple(canvasProp("debug.fuan.canvas.say"), canvasProp("debug.fuan.canvas.select"), canvasProp("debug.fuan.canvas.reduce"))
+            Triple(
+                DebugProps.get(context, "debug.fuan.canvas.say"),
+                DebugProps.get(context, "debug.fuan.canvas.select"),
+                DebugProps.get(context, "debug.fuan.canvas.reduce"),
+            )
         }
         if (reduce == "1") ai.reduceMotion = true
         if (say.isEmpty() || say == CanvasAutomationMemo.lastSay) return@LaunchedEffect
@@ -91,7 +93,7 @@ internal fun CanvasAiAutomation(state: CanvasState, ai: CanvasAiController) {
         var cycle = 0
         val phases = listOf(AgentPhase.LISTENING, AgentPhase.UNDERSTANDING, AgentPhase.SEARCHING, AgentPhase.READING, AgentPhase.ORGANIZING, AgentPhase.MOVING, AgentPhase.WRITING, AgentPhase.DONE)
         while (isActive) {
-            val next = withContext(Dispatchers.IO) { canvasProp("debug.fuan.canvas.guide") }
+            val next = withContext(Dispatchers.IO) { DebugProps.get(context, "debug.fuan.canvas.guide") }
             if (next != mode) { mode = next; cycle = 0 }
             val now = GuideClock.now()
             when (mode) {

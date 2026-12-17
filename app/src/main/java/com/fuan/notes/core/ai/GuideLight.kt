@@ -97,6 +97,9 @@ object GuideLightTuning {
     const val DROP = 0.34f
     /** 预览卡开着时再往下让一点（预览卡在面前约 1 m，下沿约在眼下 0.36 m）。 */
     const val DROP_UNDER_PREVIEW = 0.42f
+    /** 展开控制台面板时上浮到抽屉正上方，避免丝带与下方短语被抽屉遮挡。 */
+    const val DISTANCE_ABOVE_DOCK_DRAWER = 0.85f
+    const val DROP_ABOVE_DOCK_DRAWER = 0.21f
     /** 出现淡入、收尾时停留、淡出、停止时淡出（秒）。 */
     const val APPEAR = 0.3
     const val HOLD = 1.6
@@ -442,12 +445,26 @@ object GuideLightShape {
     /** 放置结果：位置（与输入同一坐标系）与让实体 +Z 朝向用户的偏航（绕 +Y，弧度）。 */
     data class Placement(val position: GuideVec, val yaw: Float)
 
-    /** 引路光放在哪（沉浸空间坐标）：此刻头的水平朝向正前方约 0.9 m、偏下 0.34 m（预览卡开着时 0.42 m）。 */
-    fun anchor(head: GuideVec, forward: GuideVec, underPreview: Boolean = false): Placement {
+    /** 引路光放在哪（沉浸空间坐标）：此刻头的水平朝向正前方约 0.9 m、偏下 0.34 m（预览卡开着时 0.42 m，展开控制台时 0.21 m / 前 0.85 m）。 */
+    fun anchor(
+        head: GuideVec,
+        forward: GuideVec,
+        underPreview: Boolean = false,
+        aboveDockDrawer: Boolean = false,
+    ): Placement {
         var f = GuideVec(forward.x, 0f, forward.z)
         f = if (f.x * f.x + f.z * f.z < 1e-8f) GuideVec.FORWARD else f.normalized(GuideVec.FORWARD)
-        val drop = if (underPreview) GuideLightTuning.DROP_UNDER_PREVIEW else GuideLightTuning.DROP
-        val p = head + f * GuideLightTuning.DISTANCE - GuideVec(0f, drop, 0f)
+        val distance = when {
+            underPreview -> GuideLightTuning.DISTANCE
+            aboveDockDrawer -> GuideLightTuning.DISTANCE_ABOVE_DOCK_DRAWER
+            else -> GuideLightTuning.DISTANCE
+        }
+        val drop = when {
+            underPreview -> GuideLightTuning.DROP_UNDER_PREVIEW
+            aboveDockDrawer -> GuideLightTuning.DROP_ABOVE_DOCK_DRAWER
+            else -> GuideLightTuning.DROP
+        }
+        val p = head + f * distance - GuideVec(0f, drop, 0f)
         return Placement(p, atan2(-f.x, -f.z))
     }
 }

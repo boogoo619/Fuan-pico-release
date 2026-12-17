@@ -49,11 +49,16 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -66,15 +71,18 @@ import com.fuan.notes.core.stereo.StereoPhotoInfo
 import com.fuan.notes.core.stereo.StereoToneMode
 import com.fuan.notes.core.vault.VaultPaths
 import com.fuan.notes.data.VaultRepository
+import com.fuan.notes.data.ai.CloudAiConsent
 import com.fuan.notes.data.stereo.ComposedStereoDisplay
 import com.fuan.notes.data.stereo.StereoDisplayCache
 import com.fuan.notes.data.stereo.StereoDisplayCacheKey
+import com.fuan.notes.ui.common.CloudAiConsentOverlay
 import com.fuan.notes.ui.common.FuanIcons
 import com.fuan.notes.ui.common.FloatingToolbarAugment
 import com.fuan.notes.ui.common.FloatingToolbarIsland
 import com.fuan.notes.ui.common.FloatingToolbarTokens
 import com.fuan.notes.ui.common.loadBitmap
 import com.fuan.notes.ui.note.WindowChromePalette
+import com.fuan.notes.ui.theme.FuanColors
 import com.pico.spatial.ui.design.Button
 import com.pico.spatial.ui.design.ButtonDefaults
 import com.pico.spatial.ui.design.Icon
@@ -106,6 +114,7 @@ import com.pico.spatial.ui.foundation.vibrant.vibrantEffect
 import com.pico.spatial.ui.platform.Material
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlin.math.exp
 import kotlin.math.roundToInt
 
 private const val MAX_PLANE_IMAGE_SIDE = 2400
@@ -114,7 +123,7 @@ private const val MAX_PLANE_SCALE = 4f
 private const val DOUBLE_TAP_SCALE = 2.2f
 
 /** 可选「暗室聚焦」观影衬底色（深炭不透明，压暗环境突出夜景/高对比立体照）。 */
-internal val PhotoDarkroomBackdrop = Color(0xF0121418)
+internal val PhotoDarkroomBackdrop = FuanColors.DarkroomBackdrop
 
 /**
  * 立体与 2D 照片全画幅查看核心舞台组件：
@@ -131,6 +140,7 @@ fun StereoPhotoStageView(
     palette: WindowChromePalette,
     windowWidth: Dp,
     aiOpen: Boolean,
+    aiInputFocused: Boolean = false,
     darkroomEnabled: Boolean,
     onToggleDarkroom: () -> Unit,
     onClose: () -> Unit,
@@ -139,6 +149,7 @@ fun StereoPhotoStageView(
     onCurrentPathChanged: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     val (resolvedList, resolvedInitialIndex) = remember(initialPath, playlist) {
         PhotoPlaylistExtractor.resolveInitialIndex(initialPath, playlist)
     }
@@ -299,31 +310,57 @@ fun StereoPhotoStageView(
             .focusable()
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                if (event.key == Key.Escape) {
+                    return@onPreviewKeyEvent if (!isStandaloneWindow) {
+                        onClose()
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (aiInputFocused) return@onPreviewKeyEvent false
+                val hasMod = event.isCtrlPressed || event.isMetaPressed || event.isAltPressed
                 when (event.key) {
-                    Key.DirectionLeft -> {
+                    Key.DirectionLeft -> if (!hasMod) {
                         if (canPrev) {
                             goPrev()
                             true
                         } else {
                             resolvedList.size > 1
                         }
-                    }
-                    Key.DirectionRight -> {
+                    } else false
+                    Key.DirectionRight -> if (!hasMod) {
                         if (canNext) {
                             goNext()
                             true
                         } else {
                             resolvedList.size > 1
                         }
-                    }
-                    Key.Escape -> {
-                        if (!isStandaloneWindow) {
-                            onClose()
-                            true
-                        } else {
-                            false
-                        }
-                    }
+                    } else false
+                    Key.Equals, Key.Plus, Key.NumPadAdd -> if (!activeStereo && !event.isAltPressed) {
+                        applyPlaneScale(scale * 1.25f)
+                        true
+                    } else false
+                    Key.Minus, Key.NumPadSubtract -> if (!activeStereo && !event.isAltPressed) {
+                        applyPlaneScale(scale / 1.25f)
+                        true
+                    } else false
+                    Key.Zero, Key.NumPad0 -> if (!activeStereo && !event.isAltPressed) {
+                        applyPlaneScale(MIN_PLANE_SCALE)
+                        true
+                    } else false
+                    Key.S -> if (!hasMod && isStereo) {
+                        stereoMode = !stereoMode
+                        true
+                    } else false
+                    Key.D -> if (!hasMod) {
+                        onToggleDarkroom()
+                        true
+                    } else false
+                    Key.O -> if (!hasMod && !isStandaloneWindow && onOpenStandalone != null) {
+                        onOpenStandalone(currentPath, resolvedList)
+                        true
+                    } else false
                     else -> false
                 }
             },
@@ -489,6 +526,22 @@ fun StereoPhotoStageView(
                                         imgH = bmp.height,
                                     )
                                 }
+                            }
+                            .pointerInput(currentPath, activeStereo) {
+                                if (activeStereo) return@pointerInput
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        if (event.type != PointerEventType.Scroll) continue
+                                        if (latestPlaneBitmap == null) continue
+                                        val change = event.changes.firstOrNull() ?: continue
+                                        val dy = change.scrollDelta.y
+                                        if (dy != 0f) {
+                                            applyPlaneScale(scale * exp(-dy * 0.12f))
+                                            change.consume()
+                                        }
+                                    }
+                                }
                             },
                         contentAlignment = Alignment.Center,
                     ) {
@@ -565,7 +618,15 @@ fun StereoPhotoStageView(
         onZoomOut = { applyPlaneScale(scale / 1.35f) },
         onResetZoom = { applyPlaneScale(MIN_PLANE_SCALE) },
         onZoomIn = { applyPlaneScale(scale * 1.35f) },
-        onAskAi = onAskAi?.let { cb -> { cb(currentPath) } },
+        onAskAi = onAskAi?.let { cb ->
+            {
+                if (aiOpen) {
+                    cb(currentPath)
+                } else {
+                    CloudAiConsent.runWithConsent(context) { cb(currentPath) }
+                }
+            }
+        },
         onOpenStandalone = if (!isStandaloneWindow && onOpenStandalone != null) {
             { onOpenStandalone(currentPath, resolvedList) }
         } else {
@@ -574,6 +635,10 @@ fun StereoPhotoStageView(
         onToggleDarkroom = onToggleDarkroom,
         onClose = onClose,
     )
+
+    if (isStandaloneWindow) {
+        CloudAiConsentOverlay()
+    }
 }
 
 @Composable

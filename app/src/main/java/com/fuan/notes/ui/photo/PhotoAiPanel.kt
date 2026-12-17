@@ -46,6 +46,7 @@ import com.fuan.notes.ui.common.PhotoQuickIntentChips
 import com.fuan.notes.ui.common.photoQuickIntents
 import com.fuan.notes.ui.note.WindowChromePalette
 import com.fuan.notes.ui.page.PhotoLightboxOrigin
+import com.fuan.notes.ui.theme.FuanColors
 import com.pico.spatial.ui.design.Button
 import com.pico.spatial.ui.design.ButtonDefaults
 import com.pico.spatial.ui.design.CircularProgressIndicator
@@ -61,8 +62,6 @@ import com.pico.spatial.ui.foundation.material.backgroundMaterial
 import com.pico.spatial.ui.foundation.vibrant.Vibrant
 import com.pico.spatial.ui.foundation.vibrant.vibrantEffect
 import com.pico.spatial.ui.platform.Material
-
-private val PhotoAiPrimaryActionFill = Color(0xFF166659)
 
 @Composable
 private fun PhotoAiShell(
@@ -256,17 +255,19 @@ internal fun PhotoAiInspectorContent(
                         color = palette.primary,
                     )
                     Text(
-                        "配置通义千问 qwen-vl-max 或开启「复用主大模型」后，即可直接识别图片文字与画面要点。",
+                        "配置通义千问 qwen3.5-omni-plus 或开启「复用主大模型」后，即可直接识别图片文字与画面要点。",
                         style = PicoTheme.typography.bodySmall,
                         color = palette.secondary,
                     )
                     Button(
                         onClick = onOpenAiSettings,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = PhotoAiPrimaryActionFill,
-                            contentColor = Color.White,
+                            containerColor = FuanColors.PrimaryActionFill,
+                            contentColor = FuanColors.OnPrimaryAction,
                         ),
-                        modifier = Modifier.semantics { contentDescription = "前往设置 AI 服务" },
+                        modifier = Modifier
+                            .vibrantEffect(Vibrant.None)
+                            .semantics { contentDescription = "前往设置 AI 服务" },
                     ) {
                         Text("前往设置 → AI 服务")
                     }
@@ -430,11 +431,13 @@ internal fun PhotoAiInspectorContent(
                         Button(
                             onClick = { onOrganizeAsNewNote(currentTurn) },
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = PhotoAiPrimaryActionFill,
-                                contentColor = Color.White,
+                                containerColor = FuanColors.PrimaryActionFill,
+                                contentColor = FuanColors.OnPrimaryAction,
                             ),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                            modifier = Modifier.semantics { contentDescription = "整理为新笔记" },
+                            modifier = Modifier
+                                .vibrantEffect(Vibrant.None)
+                                .semantics { contentDescription = "整理为新笔记" },
                         ) {
                             Text("整理为新笔记")
                         }
@@ -589,10 +592,13 @@ internal fun StartPagePhotoAiPanel(
                         Button(
                             onClick = { controller.submitAdjustedIntent() },
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = PhotoAiPrimaryActionFill,
-                                contentColor = Color.White,
+                                containerColor = FuanColors.PrimaryActionFill,
+                                contentColor = FuanColors.OnPrimaryAction,
                             ),
-                            modifier = Modifier.weight(1f).semantics { contentDescription = "重新整理" },
+                            modifier = Modifier
+                                .weight(1f)
+                                .vibrantEffect(Vibrant.None)
+                                .semantics { contentDescription = "重新整理" },
                         ) { Text("重新整理") }
                     }
                 }
@@ -653,9 +659,12 @@ internal fun StartPagePhotoAiPanel(
                         Button(
                             onClick = { controller.retry() },
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = PhotoAiPrimaryActionFill,
-                                contentColor = Color.White,
+                                containerColor = FuanColors.PrimaryActionFill,
+                                contentColor = FuanColors.OnPrimaryAction,
                             ),
+                            modifier = Modifier
+                                .vibrantEffect(Vibrant.None)
+                                .semantics { contentDescription = "重试" },
                         ) { Text("重试") }
                     }
                 }

@@ -1,5 +1,6 @@
 package com.fuan.notes.ui.starfield
 
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -47,6 +48,7 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -71,10 +73,14 @@ import com.fuan.notes.core.settings.NoteTheme
 import com.fuan.notes.core.starfield.StarFieldArrangement
 import com.fuan.notes.core.starfield.StarFieldCardSize
 import com.fuan.notes.core.starfield.StarFieldCardText
+import com.fuan.notes.core.starfield.StarFieldFilter
+import com.fuan.notes.core.starfield.StarFieldLayout
 import com.fuan.notes.core.starfield.StarFieldLook
 import com.fuan.notes.core.starfield.StarReview
+import com.fuan.notes.core.starfield.StarTagOption
 import com.fuan.notes.core.vault.VaultPaths
 import com.fuan.notes.data.ai.AiServices
+import com.fuan.notes.data.ai.CloudAiConsent
 import com.fuan.notes.ui.note.NotePalette
 import com.fuan.notes.ui.note.WindowChromePalette
 import com.pico.spatial.ui.design.Button
@@ -89,6 +95,8 @@ import com.pico.spatial.ui.foundation.vibrant.Vibrant
 import com.pico.spatial.ui.foundation.vibrant.vibrantEffect
 import com.pico.spatial.ui.design.SegmentControl
 import com.pico.spatial.ui.design.SegmentItem
+import com.pico.spatial.ui.design.Slider
+import com.pico.spatial.ui.design.SliderDefaults
 import com.pico.spatial.ui.design.Text
 import com.pico.spatial.ui.foundation.hover.spatialHoverEffect
 import com.pico.spatial.ui.design.icons.PicoIcons
@@ -117,12 +125,13 @@ object StarPanelSizes {
     val DockPillW = 460.dp
     /** 收起态悬浮底座。快捷提示位于展开面板底部。 */
     val DockPillH = 82.dp
-    val DockDrawerW = 680.dp
+    val DockDrawerW = 740.dp
     /** 展开态控制台面板：仅展开时启用，浮在底座药丸上方。 */
-    val DockDrawerH = 220.dp
-    /** 星夜回响：AI 对话与冥想浮卡。 */
-    val ReflectionW = 480.dp
-    val ReflectionH = 260.dp
+    val DockDrawerH = 276.dp
+    /** 星夜回响：AI 对话与冥想浮卡（按内容自适应高度，贴底向上延展）。 */
+    val ReflectionW = 500.dp
+    val ReflectionMinH = 210.dp
+    val ReflectionMaxH = 460.dp
 }
 
 private val titleShadow = Shadow(Color.Black.copy(alpha = 0.7f), blurRadius = 10f)
@@ -365,22 +374,48 @@ private fun StarCardBody(path: String, size: StarFieldCardSize, slot: StarCardSl
         }
         val ai = controller.ai
         if (ai != null && ai.isAvailable) {
+            val context = LocalContext.current
+            val title = VaultPaths.title(path)
             Row(
                 Modifier.fillMaxWidth().padding(top = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Button(
-                    onClick = { ai.exploreRelated(path) },
+                    onClick = { CloudAiConsent.runWithConsent(context) { ai.exploreRelated(path) } },
                     enabled = !ai.isBusy,
-                    colors = ButtonDefaults.buttonColors(containerColor = StarChrome.accentLink.copy(alpha = 0.14f), contentColor = StarChrome.accentLink),
-                    leadingIcon = { Icon(StarIcons.Graph, null, Modifier.size(18.dp)) },
-                ) { Text("探索关联", fontSize = 16.sp) }
+                    size = ButtonDefaults.Small,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = StarChrome.accentLink.copy(alpha = 0.14f),
+                        contentColor = StarChrome.accentLink,
+                    ),
+                    leadingIcon = { Icon(StarIcons.Graph, null, Modifier.size(16.dp)) },
+                    modifier = Modifier.semantics { contentDescription = "探索关联 $title" },
+                ) { Text("探索关联", fontSize = 14.sp, maxLines = 1, softWrap = false) }
                 Button(
-                    onClick = { ai.composeFrom(path) },
+                    onClick = { CloudAiConsent.runWithConsent(context) { ai.inspireFollowUp(path) } },
                     enabled = !ai.isBusy,
-                    colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.07f), contentColor = StarInk),
-                    leadingIcon = { Icon(StarIcons.Sparkle, null, Modifier.size(18.dp)) },
-                ) { Text("合成新笔记", fontSize = 16.sp) }
+                    size = ButtonDefaults.Small,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color.White.copy(alpha = 0.07f),
+                        contentColor = StarInk,
+                    ),
+                    leadingIcon = { Icon(StarIcons.Sparkle, null, Modifier.size(16.dp)) },
+                    modifier = Modifier.semantics { contentDescription = "启发追问 $title" },
+                ) { Text("启发追问", fontSize = 14.sp, maxLines = 1, softWrap = false) }
+                Button(
+                    onClick = { CloudAiConsent.runWithConsent(context) { ai.buildContextCanvas(path) } },
+                    enabled = !ai.isBusy,
+                    size = ButtonDefaults.Small,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color.White.copy(alpha = 0.07f),
+                        contentColor = StarInk,
+                    ),
+                    leadingIcon = { Icon(StarIcons.Canvas, null, Modifier.size(16.dp)) },
+                    modifier = Modifier.semantics { contentDescription = "做成脉络画布 $title" },
+                ) { Text("做成脉络画布", fontSize = 14.sp, maxLines = 1, softWrap = false) }
             }
         }
     }
@@ -627,10 +662,15 @@ fun VoiceButton(controller: StarFieldController, big: Boolean) {
             contentColor = if (big) StarChrome.micIdleContent else StarInk,
         )
     }
+    val context = LocalContext.current
     val btnSize = if (big) 62.dp else 44.dp
     CompositionLocalProvider(LocalDisableAlpha provides 1f) {
         IconButton(
-            onClick = { ai?.pressVoice() },
+            onClick = {
+                val a = ai ?: return@IconButton
+                if (a.isBusy) a.pressVoice()
+                else CloudAiConsent.runWithConsent(context) { a.pressVoice() }
+            },
             enabled = enabled,
             size = IconButtonDefaults.iconButtonSize(btnSize),
             colors = colors,
@@ -700,29 +740,74 @@ private fun ArrangeSegments(current: StarFieldArrangement, onArrange: (StarField
 }
 
 @Composable
-private fun QuickPrompt(label: String, onClick: () -> Unit) {
+private fun QuickPrompt(label: String, ai: Boolean = false, onClick: () -> Unit) {
+    val bg = if (ai) StarChrome.accentLink.copy(alpha = 0.14f) else WindowChromePalette.BlackPopup
+    val border = if (ai) StarChrome.accentLink.copy(alpha = 0.34f) else StarGlassLine
     Button(
         onClick = onClick,
         size = ButtonDefaults.Small,
-        colors = ButtonDefaults.buttonColors(containerColor = WindowChromePalette.BlackPopup, contentColor = StarInk),
-        modifier = Modifier.border(1.dp, StarGlassLine, CircleShape).semantics { contentDescription = label },
-    ) { Text(label, maxLines = 1) }
+        colors = ButtonDefaults.buttonColors(containerColor = bg, contentColor = StarInk),
+        modifier = Modifier.border(1.dp, border, CircleShape).semantics { contentDescription = label },
+    ) {
+        if (ai) {
+            Icon(StarIcons.Sparkle, null, Modifier.size(14.dp), tint = StarChrome.accentLink)
+            Spacer(Modifier.width(6.dp))
+        }
+        Text(label, maxLines = 1)
+    }
 }
 
 @Composable
-private fun QuickPromptRow(controller: StarFieldController) {
+private fun QuickPromptSection(controller: StarFieldController, onCollapseMenu: () -> Unit) {
     val ai = controller.ai
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (controller.repo.index.notes.size == 1) {
+    if (controller.repo.index.notes.size == 1) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             QuickPrompt("回顾这篇笔记") { controller.review(StarReview.RECENT) }
-        } else {
+        }
+        return
+    }
+    if (ai != null && ai.isAvailable) {
+        val context = LocalContext.current
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                QuickPrompt("随机回顾一篇") { controller.review(StarReview.RANDOM) }
+                QuickPrompt("看看最近修改") { controller.review(StarReview.RECENT) }
+                QuickPrompt("总结近期关注", ai = true) {
+                    CloudAiConsent.runWithConsent(context) {
+                        onCollapseMenu()
+                        ai.summarizeRecentFocus()
+                    }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                QuickPrompt("找待办与计划", ai = true) {
+                    CloudAiConsent.runWithConsent(context) {
+                        onCollapseMenu()
+                        ai.findTodosAndPlans()
+                    }
+                }
+                QuickPrompt("发现隐藏联系", ai = true) {
+                    CloudAiConsent.runWithConsent(context) {
+                        onCollapseMenu()
+                        ai.discoverHiddenLinks(controller.scene.selectedPath)
+                    }
+                }
+                QuickPrompt("跨界灵感碰撞", ai = true) {
+                    CloudAiConsent.runWithConsent(context) {
+                        onCollapseMenu()
+                        ai.sparkCrossDomainIdea()
+                    }
+                }
+            }
+        }
+    } else {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             QuickPrompt("随机回顾一篇") { controller.review(StarReview.RANDOM) }
             QuickPrompt("看看最近修改") { controller.review(StarReview.RECENT) }
-            if (ai != null && ai.isAvailable) {
-                QuickPrompt("AI 找共同点") { ai.findCommonTheme() }
-            } else {
-                QuickPrompt("重温最早一篇") { controller.review(StarReview.EARLIEST) }
-            }
+            QuickPrompt("重温最早一篇") { controller.review(StarReview.EARLIEST) }
         }
     }
 }
@@ -766,6 +851,8 @@ fun StarCompanionDockDrawer(
     controller: StarFieldController,
     onRestore: () -> Unit,
     onArrange: (StarFieldArrangement) -> Unit,
+    filterScrollState: ScrollState = rememberScrollState(),
+    onCollapseMenu: () -> Unit = {},
 ) {
     Column(
         Modifier.fillMaxSize(),
@@ -796,32 +883,66 @@ fun StarCompanionDockDrawer(
                 if (controller.ai?.canUndoTags == true) Icon2(StarIcons.Undo, "撤销") { controller.undoTags() }
             }
 
-            // 第二排：主题星座筛选芯片
-            val folders = controller.folderNames
-            if (folders.isNotEmpty()) {
-                FolderFilterRow(
-                    folders = folders,
-                    focused = controller.focusedFolder,
-                    onSelect = { controller.focusFolder(it) },
-                )
+            // 第二排：随排布模式三态联动（星座文件夹 / 一级标签 / 单游标时间巡航条）
+            when (controller.arrangement) {
+                StarFieldArrangement.FOLDER -> {
+                    val folders = controller.folderNames
+                    if (folders.isNotEmpty()) {
+                        FolderFilterRow(
+                            folders = folders,
+                            focused = controller.focusedFolder,
+                            scrollState = filterScrollState,
+                            onSelect = { controller.focusFolder(it) },
+                        )
+                    }
+                }
+                StarFieldArrangement.TAG -> {
+                    val tags = controller.tagOptions
+                    if (tags.isNotEmpty()) {
+                        TagFilterRow(
+                            tags = tags,
+                            focused = (controller.activeFilter as? StarFieldFilter.Tag)?.tagGroup,
+                            scrollState = filterScrollState,
+                            onSelect = { controller.focusTag(it) },
+                        )
+                    }
+                }
+                StarFieldArrangement.TIME -> {
+                    if (controller.timeBounds != null) {
+                        TimeScrubberRow(
+                            progress = controller.timeCursorProgress,
+                            minLabel = controller.timeMinLabel,
+                            maxLabel = controller.timeMaxLabel,
+                            currentLabel = controller.timeCursorLabel,
+                            onResetAll = { controller.scrubTime(null) },
+                            onScrub = { controller.scrubTime(it) },
+                        )
+                    }
+                }
             }
 
-            // 第三排：常用提示词入口，后续可扩展为自定义快捷项。
-            if (controller.showQuickPrompts) QuickPromptRow(controller)
+            // 第三排：常用提示词入口（2 项本地 + 4 项 AI 只读探索；未配 AI 时单排本地回顾）。
+            if (controller.showQuickPrompts) QuickPromptSection(controller, onCollapseMenu)
         }
     }
 }
 
 /**
- * 星夜回响：温和的语音冥想 / 笔记对话浮卡。
+ * 星夜回响：温和的语音冥想 / 笔记对话浮卡（随正文自适应高度，仅超长时滚动）。
  */
 @Composable
-fun StarReflectionView(text: String, onContinueVoice: () -> Unit, onDismiss: () -> Unit) {
-    val scroll = rememberScrollState()
-    LaunchedEffect(text) { scroll.scrollTo(0) }
+fun StarReflectionView(
+    text: String,
+    scrollState: ScrollState = rememberScrollState(),
+    onContinueVoice: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    LaunchedEffect(text) { scrollState.scrollTo(0) }
     Column(
-        Modifier
-            .fillMaxSize()
+        modifier
+            .width(StarPanelSizes.ReflectionW)
+            .heightIn(min = StarPanelSizes.ReflectionMinH, max = StarPanelSizes.ReflectionMaxH)
             .clip(RoundedCornerShape(28.dp))
             .background(StarGlass)
             .border(1.dp, StarGlassLine, RoundedCornerShape(28.dp))
@@ -842,12 +963,17 @@ fun StarReflectionView(text: String, onContinueVoice: () -> Unit, onDismiss: () 
                 letterSpacing = 1.sp,
             )
         }
-        Box(Modifier.fillMaxWidth().weight(1f)) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false)
+                .heightIn(min = 68.dp),
+        ) {
             Column(
                 Modifier
-                    .fillMaxSize()
-                    .verticalScroll(scroll)
-                    .padding(end = 10.dp)
+                    .fillMaxWidth()
+                    .verticalScroll(scrollState)
+                    .padding(end = if (scrollState.maxValue > 0) 10.dp else 0.dp)
                     .semantics { contentDescription = "星夜回响正文" },
             ) {
                 Text(
@@ -857,7 +983,9 @@ fun StarReflectionView(text: String, onContinueVoice: () -> Unit, onDismiss: () 
                     color = StarInk,
                 )
             }
-            ScrollIndicator(state = scroll, orientation = Orientation.Vertical)
+            if (scrollState.maxValue > 0) {
+                ScrollIndicator(state = scrollState, orientation = Orientation.Vertical)
+            }
         }
         Row(
             Modifier.fillMaxWidth(),
@@ -886,46 +1014,159 @@ fun StarReflectionView(text: String, onContinueVoice: () -> Unit, onDismiss: () 
 }
 
 @Composable
-private fun FolderFilterRow(
-    folders: List<String>,
-    focused: String?,
-    onSelect: (String?) -> Unit,
+private fun FilterChipButton(
+    text: String,
+    selected: Boolean,
+    contentDescription: String,
+    dotColor: Color? = null,
+    onClick: () -> Unit,
 ) {
     val activeBg = StarChrome.activePillFill
     val activeBorder = StarChrome.accentLink.copy(alpha = 0.38f)
+    Button(
+        onClick = onClick,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = if (selected) activeBg else Color.Transparent,
+            contentColor = StarInk,
+        ),
+        leadingIcon = dotColor?.let { c -> { Box(Modifier.size(8.dp).clip(CircleShape).background(c)) } },
+        modifier = Modifier
+            .then(if (selected) Modifier.border(1.dp, activeBorder, RoundedCornerShape(20.dp)) else Modifier)
+            .semantics { this.contentDescription = contentDescription },
+    ) { Text(text, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+}
+
+@Composable
+private fun FolderFilterRow(
+    folders: List<String>,
+    focused: String?,
+    scrollState: ScrollState,
+    onSelect: (String?) -> Unit,
+) {
     Row(
         Modifier
-            .widthIn(max = 620.dp)
-            .horizontalScroll(rememberScrollState()),
+            .widthIn(max = 680.dp)
+            .horizontalScroll(scrollState),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        val allSelected = focused == null
-        Button(
+        FilterChipButton(
+            text = "全部",
+            selected = focused == null,
+            contentDescription = "显示全部星系",
             onClick = { onSelect(null) },
-            colors = ButtonDefaults.buttonColors(
-                containerColor = if (allSelected) activeBg else Color.Transparent,
-                contentColor = StarInk,
+        )
+        folders.forEachIndexed { idx, folder ->
+            val dotColor = Color(0xFF000000L or StarFieldLook.palette[idx % StarFieldLook.palette.size].toLong())
+            FilterChipButton(
+                text = folder,
+                selected = focused == folder,
+                contentDescription = "聚焦星系 $folder",
+                dotColor = dotColor,
+                onClick = { onSelect(folder) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun TagFilterRow(
+    tags: List<StarTagOption>,
+    focused: String?,
+    scrollState: ScrollState,
+    onSelect: (String?) -> Unit,
+) {
+    Row(
+        Modifier
+            .widthIn(max = 680.dp)
+            .horizontalScroll(scrollState),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        FilterChipButton(
+            text = "全部",
+            selected = focused == null,
+            contentDescription = "显示全部标签",
+            onClick = { onSelect(null) },
+        )
+        tags.forEach { option ->
+            val untagged = option.key == StarFieldLayout.UNTAGGED
+            val chipText = if (untagged) option.label else "#${option.label}"
+            val cd = if (untagged) "聚焦无标签笔记" else "聚焦标签 ${option.label}"
+            FilterChipButton(
+                text = chipText,
+                selected = focused == option.key,
+                contentDescription = cd,
+                onClick = { onSelect(option.key) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun TimeScrubberRow(
+    progress: Float?,
+    minLabel: String,
+    maxLabel: String,
+    currentLabel: String,
+    onResetAll: () -> Unit,
+    onScrub: (Float) -> Unit,
+) {
+    Row(
+        Modifier
+            .widthIn(max = 680.dp)
+            .fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        FilterChipButton(
+            text = "全部",
+            selected = progress == null,
+            contentDescription = "显示全部时间",
+            onClick = onResetAll,
+        )
+        Text(
+            minLabel,
+            fontSize = 13.sp,
+            color = StarSecondary,
+            maxLines = 1,
+            softWrap = false,
+        )
+        Slider(
+            value = progress ?: 0.5f,
+            onValueChange = onScrub,
+            valueRange = 0f..1f,
+            sliderSpec = SliderDefaults.Small,
+            colors = SliderDefaults.sliderColors(
+                trackColor = Color.White.copy(alpha = 0.16f),
+                progressColor = if (progress != null) StarChrome.accentLink else Color.White.copy(alpha = 0.28f),
+                progressHighColor = StarChrome.accentLink,
+                thumbColor = if (progress != null) StarInk else StarSecondary,
+                thumbHighColor = StarInk,
             ),
             modifier = Modifier
-                .then(if (allSelected) Modifier.border(1.dp, activeBorder, RoundedCornerShape(20.dp)) else Modifier)
-                .semantics { contentDescription = "显示全部星系" },
-        ) { Text("全部", fontSize = 16.sp) }
-
-        folders.forEachIndexed { idx, folder ->
-            val selected = focused == folder
-            val dotColor = Color(0xFF000000L or StarFieldLook.palette[idx % StarFieldLook.palette.size].toLong())
-            Button(
-                onClick = { onSelect(folder) },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (selected) activeBg else Color.Transparent,
-                    contentColor = StarInk,
-                ),
-                leadingIcon = { Box(Modifier.size(8.dp).clip(CircleShape).background(dotColor)) },
-                modifier = Modifier
-                    .then(if (selected) Modifier.border(1.dp, activeBorder, RoundedCornerShape(20.dp)) else Modifier)
-                    .semantics { contentDescription = "聚焦星系 $folder" },
-            ) { Text(folder, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                .weight(1f)
+                .semantics { contentDescription = "时间巡航条" },
+        )
+        Text(
+            maxLabel,
+            fontSize = 13.sp,
+            color = StarSecondary,
+            maxLines = 1,
+            softWrap = false,
+        )
+        Box(
+            Modifier.widthIn(min = 66.dp),
+            contentAlignment = Alignment.CenterEnd,
+        ) {
+            Text(
+                if (progress != null && currentLabel.isNotEmpty()) currentLabel else "全时段",
+                fontSize = 14.sp,
+                fontWeight = if (progress != null) FontWeight.Medium else FontWeight.Normal,
+                color = if (progress != null) StarChrome.accentLink else StarMuted,
+                maxLines = 1,
+                softWrap = false,
+            )
         }
     }
 }

@@ -11,10 +11,30 @@ enum class AiService(val raw: String, val title: String) {
     SPEECH("speech", "语音识别（阿里云）"),
     LLM("llm", "大模型"),
     JUDGE("judge", "快速判断（Jev）"),
-    VISION("vision", "视觉模型（读图 / OCR）");
+    VISION("vision", "视觉模型（读图 / OCR）"),
+    MODEL_3D("model3d", "3D 模型生成（Tripo）");
 
     companion object {
         val CORE = listOf(SPEECH, LLM, JUDGE)
+    }
+}
+
+enum class TripoRegion(val raw: String, val label: String, val baseUrl: String) {
+    CN("cn", "中国大陆", "https://openapi.tripo3d.com/v3"),
+    GLOBAL("global", "国际站", "https://openapi.tripo3d.ai/v3"),
+    CUSTOM("custom", "自定义", "");
+
+    companion object {
+        fun fromRaw(raw: String?): TripoRegion = entries.firstOrNull { it.raw == raw } ?: CN
+    }
+}
+
+enum class Model3dPreset(val raw: String, val label: String, val modelId: String, val hint: String) {
+    V3_1("v3.1", "标准省点（v3.1）", "v3.1-20260211", "约 2 分钟 · 20 点"),
+    P1("p1", "极速低模（P1）", "P1-20260311", "约 1.3 分钟 · 40 点");
+
+    companion object {
+        fun fromRaw(raw: String?): Model3dPreset = entries.firstOrNull { it.raw == raw } ?: V3_1
     }
 }
 
@@ -38,7 +58,12 @@ object AiDefaults {
     const val JUDGE_ENDPOINT = "https://api.apikey.fan/v1/systemone"
     const val JUDGE_MODEL = "jev-latest"
     const val VISION_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
-    const val VISION_MODEL = "qwen-vl-max"
+    const val VISION_MODEL = "qwen3.5-omni-plus"
+    const val MODEL3D_FACE_LIMIT = 3000
+    const val MODEL3D_TEXTURE_QUALITY = "fast"
+    const val MODEL3D_TEXTURE_VERSION = "v3.5-20260815"
+    const val MODEL3D_CLOUD_UNAVAILABLE_NOTICE =
+        "3D 模型生成支持接入个人 Tripo API（中国大陆 / 国际站 / 自定义地址），在「设置 → AI 服务」配置 Key 后即可直接生成低模 .glb。"
     const val DISCLOSURE = "使用 AI 时，相关笔记的内容会发送给你配置的服务。"
 }
 
@@ -58,6 +83,84 @@ data class VisionEndpoint(
     override fun toString(): String = "VisionEndpoint(baseUrl=$baseUrl, model=$model)"
 }
 
+data class Model3dEndpoint(
+    val baseUrl: String,
+    val apiKey: String,
+    val preset: Model3dPreset,
+    val isCloud: Boolean,
+    val channelId: String,
+) {
+    override fun toString(): String =
+        "Model3dEndpoint(baseUrl=$baseUrl, preset=${preset.raw}, isCloud=$isCloud, channelId=$channelId)"
+}
+
+enum class LlmProviderPreset(val id: String, val label: String, val baseUrl: String, val model: String) {
+    OPENAI("openai", "OpenAI", "https://api.openai.com/v1", "gpt-4.1-mini"),
+    DEEPSEEK("deepseek", "DeepSeek", "https://api.deepseek.com", "deepseek-chat"),
+    QWEN("qwen", "通义千问", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus"),
+    DOUBAO("doubao", "豆包", "https://ark.cn-beijing.volces.com/api/v3", "doubao-1-5-pro-32k-250115"),
+    KIMI("kimi", "Kimi", "https://api.moonshot.cn/v1", "moonshot-v1-8k"),
+    OPENROUTER("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "anthropic/claude-sonnet-4"),
+    CUSTOM("custom", "自定义接入点", "", "");
+
+    companion object {
+        fun match(baseUrl: String): LlmProviderPreset {
+            val clean = AiConfig.normalizedBaseUrlOrNull(baseUrl) ?: return CUSTOM
+            return entries.firstOrNull { it != CUSTOM && it.baseUrl.equals(clean, ignoreCase = true) } ?: CUSTOM
+        }
+    }
+}
+
+enum class VisionProviderPreset(val id: String, val label: String, val baseUrl: String, val model: String) {
+    QWEN_VL("qwen-vl", "通义千问 VL", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen3.5-omni-plus"),
+    OPENAI("openai", "OpenAI", "https://api.openai.com/v1", "gpt-4o"),
+    GEMINI("gemini", "Gemini 兼容", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash"),
+    CUSTOM("custom", "自定义接入点", "", "");
+
+    companion object {
+        fun match(baseUrl: String): VisionProviderPreset {
+            val clean = AiConfig.normalizedBaseUrlOrNull(baseUrl) ?: return CUSTOM
+            return entries.firstOrNull { it != CUSTOM && it.baseUrl.equals(clean, ignoreCase = true) } ?: CUSTOM
+        }
+    }
+}
+
+enum class SpeechProviderPreset(
+    val id: String,
+    val label: String,
+    val wsEndpoint: String,
+    val model: String,
+    val fallbackEndpoint: String,
+) {
+    DASHSCOPE(
+        id = "dashscope",
+        label = "阿里云百炼 DashScope",
+        wsEndpoint = AiDefaults.SPEECH_ENDPOINT,
+        model = AiDefaults.SPEECH_MODEL,
+        fallbackEndpoint = FlashAsr.ENDPOINT,
+    ),
+    CUSTOM("custom", "自定义兼容端点", "", "", "");
+
+    companion object {
+        fun match(wsEndpoint: String): SpeechProviderPreset {
+            val clean = AiConfig.normalizedWsUrlOrNull(wsEndpoint) ?: return CUSTOM
+            return if (clean.equals(DASHSCOPE.wsEndpoint, ignoreCase = true)) DASHSCOPE else CUSTOM
+        }
+    }
+}
+
+enum class JudgeProviderPreset(val id: String, val label: String, val endpoint: String, val model: String) {
+    JEV("jev", "Jev 官方", AiDefaults.JUDGE_ENDPOINT, AiDefaults.JUDGE_MODEL),
+    CUSTOM("custom", "自定义接入点", "", "");
+
+    companion object {
+        fun match(endpoint: String): JudgeProviderPreset {
+            val clean = AiConfig.normalizedBaseUrlOrNull(endpoint) ?: return CUSTOM
+            return if (clean.equals(JEV.endpoint, ignoreCase = true)) JEV else CUSTOM
+        }
+    }
+}
+
 data class AiConfig(
     val mode: AiServiceMode = AiServiceMode.CUSTOM,
     val cloudBaseUrl: String = AiDefaults.CLOUD_BASE_URL,
@@ -70,6 +173,15 @@ data class AiConfig(
     val visionBaseUrl: String = AiDefaults.VISION_BASE_URL,
     val visionModel: String = AiDefaults.VISION_MODEL,
     val visionKey: String = "",
+    val model3dRegion: TripoRegion = TripoRegion.CN,
+    val model3dCustomBaseUrl: String = "",
+    val model3dKey: String = "",
+    val model3dPreset: Model3dPreset = Model3dPreset.V3_1,
+    val speechEndpoint: String = AiDefaults.SPEECH_ENDPOINT,
+    val speechFallbackEndpoint: String = FlashAsr.ENDPOINT,
+    val speechModel: String = AiDefaults.SPEECH_MODEL,
+    val judgeEndpoint: String = AiDefaults.JUDGE_ENDPOINT,
+    val judgeModel: String = AiDefaults.JUDGE_MODEL,
 ) {
     val isCloud: Boolean get() = mode == AiServiceMode.CLOUD
 
@@ -92,15 +204,19 @@ data class AiConfig(
     fun effectiveLlmKey(): String = if (isCloud) AiDefaults.CLOUD_AUTH_SENTINEL else cleanedKey(llmKey)
 
     fun effectiveJudgeEndpoint(): String? =
-        if (isCloud) effectiveCloudBaseUrl()?.let { "$it/v1/judge" } else AiDefaults.JUDGE_ENDPOINT
+        if (isCloud) effectiveCloudBaseUrl()?.let { "$it/v1/judge" } else normalizedBaseUrlOrNull(judgeEndpoint)
+
+    fun effectiveJudgeModel(): String = if (isCloud) AiDefaults.JUDGE_MODEL else judgeModel.trim()
 
     fun effectiveJudgeKey(): String = if (isCloud) AiDefaults.CLOUD_AUTH_SENTINEL else cleanedKey(judgeKey)
 
     fun effectiveSpeechSocketEndpoint(): String? =
-        if (isCloud) cloudWsBaseUrl()?.let { "$it/v1/speech/realtime" } else AiDefaults.SPEECH_ENDPOINT
+        if (isCloud) cloudWsBaseUrl()?.let { "$it/v1/speech/realtime" } else normalizedWsUrlOrNull(speechEndpoint)
 
     fun effectiveSpeechFallbackEndpoint(): String? =
-        if (isCloud) effectiveCloudBaseUrl()?.let { "$it/v1/speech/fallback" } else FlashAsr.ENDPOINT
+        if (isCloud) effectiveCloudBaseUrl()?.let { "$it/v1/speech/fallback" } else normalizedBaseUrlOrNull(speechFallbackEndpoint)
+
+    fun effectiveSpeechModel(): String = if (isCloud) AiDefaults.SPEECH_MODEL else speechModel.trim()
 
     fun effectiveSpeechKey(): String = if (isCloud) AiDefaults.CLOUD_AUTH_SENTINEL else cleanedKey(speechKey)
 
@@ -119,18 +235,40 @@ data class AiConfig(
         return VisionEndpoint(base, model, key)
     }
 
-    /** 某一项是否配好（云服务模式只需网关地址合法；自定义模式按项校验 key/地址/模型名）。 */
+    /** 解析生效的 3D 模型生成连接地址；3D 生成始终走用户自备 Tripo 配置（不再通过浮案云服务托管点数）。 */
+    fun effectiveModel3dBaseUrl(): String? = when (model3dRegion) {
+        TripoRegion.CN -> TripoRegion.CN.baseUrl
+        TripoRegion.GLOBAL -> TripoRegion.GLOBAL.baseUrl
+        TripoRegion.CUSTOM -> normalizedBaseUrlOrNull(model3dCustomBaseUrl)
+    }
+
+    fun effectiveModel3dEndpoint(presetOverride: Model3dPreset? = null): Model3dEndpoint? {
+        val base = effectiveModel3dBaseUrl() ?: return null
+        val key = cleanedKey(model3dKey).ifEmpty { return null }
+        return Model3dEndpoint(
+            baseUrl = base,
+            apiKey = key,
+            preset = presetOverride ?: model3dPreset,
+            isCloud = false,
+            channelId = "tripo_${model3dRegion.raw}",
+        )
+    }
+
+    /** 某一项是否配好（3D 始终校验自备 Tripo 地址与 Key；其余四项在云服务模式只需网关地址合法，自定义模式按项校验）。 */
     fun isConfigured(service: AiService): Boolean {
+        if (service == AiService.MODEL_3D) return effectiveModel3dEndpoint() != null
         if (isCloud) return effectiveCloudBaseUrl() != null
         return when (service) {
-            AiService.SPEECH -> speechKey.isNotBlank()
+            AiService.SPEECH -> speechKey.isNotBlank() && effectiveSpeechModel().isNotEmpty() && effectiveSpeechSocketEndpoint() != null
             AiService.LLM -> llmKey.isNotBlank() && llmModel.isNotBlank() && normalizedBaseUrlOrNull(llmBaseUrl) != null
-            AiService.JUDGE -> judgeKey.isNotBlank()
+            AiService.JUDGE -> judgeKey.isNotBlank() && effectiveJudgeModel().isNotEmpty() && effectiveJudgeEndpoint() != null
             AiService.VISION -> effectiveVisionEndpoint() != null
+            AiService.MODEL_3D -> effectiveModel3dEndpoint() != null
         }
     }
 
     val isVisionReady: Boolean get() = isConfigured(AiService.VISION)
+    val isModel3dReady: Boolean get() = isConfigured(AiService.MODEL_3D)
 
     val missing: List<AiService> get() = AiService.CORE.filter { !isConfigured(it) }
 
@@ -150,11 +288,20 @@ data class AiConfig(
         visionBaseUrl = visionBaseUrl.trim().ifEmpty { AiDefaults.VISION_BASE_URL },
         visionModel = visionModel.trim().ifEmpty { AiDefaults.VISION_MODEL },
         visionKey = cleanedKey(visionKey),
+        model3dRegion = model3dRegion,
+        model3dCustomBaseUrl = model3dCustomBaseUrl.trim(),
+        model3dKey = cleanedKey(model3dKey),
+        model3dPreset = model3dPreset,
+        speechEndpoint = speechEndpoint.trim().trimEnd('/').ifEmpty { AiDefaults.SPEECH_ENDPOINT },
+        speechFallbackEndpoint = speechFallbackEndpoint.trim().trimEnd('/').ifEmpty { FlashAsr.ENDPOINT },
+        speechModel = speechModel.trim().ifEmpty { AiDefaults.SPEECH_MODEL },
+        judgeEndpoint = judgeEndpoint.trim().trimEnd('/').ifEmpty { AiDefaults.JUDGE_ENDPOINT },
+        judgeModel = judgeModel.trim().ifEmpty { AiDefaults.JUDGE_MODEL },
     )
 
     /** 不打印 key：data class 默认会把每个字段都打出来，日志或断言信息里一出现就泄露。 */
     override fun toString(): String =
-        "AiConfig(mode=$mode, llmBaseUrl=$llmBaseUrl, llmModel=$llmModel, visionUseLlm=$visionUseLlm, visionBaseUrl=$visionBaseUrl, visionModel=$visionModel, configured=${AiService.entries.filter(::isConfigured).map { it.raw }})"
+        "AiConfig(mode=$mode, speechEndpoint=$speechEndpoint, speechModel=$speechModel, llmBaseUrl=$llmBaseUrl, llmModel=$llmModel, judgeEndpoint=$judgeEndpoint, judgeModel=$judgeModel, visionUseLlm=$visionUseLlm, visionBaseUrl=$visionBaseUrl, visionModel=$visionModel, model3dRegion=$model3dRegion, model3dPreset=$model3dPreset, configured=${AiService.entries.filter(::isConfigured).map { it.raw }})"
 
     companion object {
         fun cloudDefault(): AiConfig = AiConfig(mode = AiServiceMode.CLOUD)
@@ -168,6 +315,19 @@ data class AiConfig(
             val uri = try { URI(s) } catch (e: Exception) { return null }
             val scheme = uri.scheme?.lowercase() ?: return null
             if (scheme != "https" && scheme != "http") return null
+            if (uri.host.isNullOrEmpty()) return null
+            return s
+        }
+
+        /** 去掉首尾空白与结尾的 `/`，要求 ws(s) 且有主机名。 */
+        fun normalizedWsUrl(raw: String): String =
+            normalizedWsUrlOrNull(raw) ?: throw AiConfigError(AiConfigError.Reason.BAD_URL)
+
+        fun normalizedWsUrlOrNull(raw: String): String? {
+            val s = raw.trim().trimEnd('/')
+            val uri = try { URI(s) } catch (e: Exception) { return null }
+            val scheme = uri.scheme?.lowercase() ?: return null
+            if (scheme != "wss" && scheme != "ws") return null
             if (uri.host.isNullOrEmpty()) return null
             return s
         }
@@ -212,11 +372,13 @@ object AiRequests {
     fun judgeMinimal(c: AiConfig): AiRequest {
         val key = c.effectiveJudgeKey()
         if (key.isEmpty()) throw AiConfigError(AiConfigError.Reason.MISSING_KEY)
+        val model = c.effectiveJudgeModel()
+        if (model.isEmpty()) throw AiConfigError(AiConfigError.Reason.MISSING_MODEL)
         val endpoint = c.effectiveJudgeEndpoint() ?: throw AiConfigError(AiConfigError.Reason.BAD_URL)
         return json(
             endpoint, key,
             jobj(
-                "model" to AiDefaults.JUDGE_MODEL,
+                "model" to model,
                 "state" to jobj("title" to "参宿四", "content" to "参宿四是一颗红超巨星。"),
                 "questions" to jobj("related" to jobj("type" to "noul", "instructions" to "这篇笔记与恒星有关吗？")),
             ),
@@ -258,16 +420,29 @@ object AiRequests {
         )
     }
 
+    // 16×16 CRC 100% 合法纯蓝色 PNG，满足 DeepSeek / Qwen Omni / VL 等模型校验及 width/height > 10 限制
     private const val MINIMAL_PNG_DATA_URL =
-        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR4nGNQSHhAEmIY1TCqYfhqAABilmAQnKA0owAAAABJRU5ErkJggg=="
+
+    /** 3D 生成服务：始终校验用户自备地址与 Key，免费查余额 `GET /account/balance`。 */
+    fun model3dCheck(c: AiConfig): AiRequest {
+        val base = c.effectiveModel3dBaseUrl() ?: throw AiConfigError(AiConfigError.Reason.BAD_URL)
+        val key = AiConfig.cleanedKey(c.model3dKey)
+        if (key.isEmpty()) throw AiConfigError(AiConfigError.Reason.MISSING_KEY)
+        return AiRequest("GET", "$base/account/balance", mapOf("Authorization" to bearer(key)), null, 15.0)
+    }
 
     /** 语音：WebSocket 建连请求（头 `Authorization: bearer <key>`，不需要 WorkspaceId）。 */
     fun speechSocket(c: AiConfig): AiRequest {
         val key = c.effectiveSpeechKey()
         if (key.isEmpty()) throw AiConfigError(AiConfigError.Reason.MISSING_KEY)
+        val model = c.effectiveSpeechModel()
+        if (model.isEmpty()) throw AiConfigError(AiConfigError.Reason.MISSING_MODEL)
         val endpoint = c.effectiveSpeechSocketEndpoint() ?: throw AiConfigError(AiConfigError.Reason.BAD_URL)
+        val sep = if ('?' in endpoint) '&' else '?'
+        val encodedModel = java.net.URLEncoder.encode(model, "UTF-8")
         return AiRequest(
-            "GET", "$endpoint?model=${AiDefaults.SPEECH_MODEL}",
+            "GET", "$endpoint${sep}model=$encodedModel",
             linkedMapOf("Authorization" to bearer(key, "bearer"), "OpenAI-Beta" to "realtime=v1"), null, 15.0,
         )
     }
@@ -307,15 +482,29 @@ object AiTestInterpreter {
         if (status in 200..299) return AiTestOutcome.Success()
         val code = errorCode(body)
         return when (status) {
-            401, 403 -> AiTestOutcome.Failure("key 无效或没有权限（$status）")
-            404 -> AiTestOutcome.Failure(if (service == AiService.LLM || service == AiService.VISION) "地址或模型名不对（404）" else "接口不存在（404）")
-            429 -> errorMessage(body)?.let { AiTestOutcome.Failure("$it（429）") } ?: AiTestOutcome.Failure("请求过于频繁或额度用完（429）")
-            503 -> if (code == "upstream_not_configured") {
-                AiTestOutcome.Failure("云服务尚未配置该上游 Key（503）")
-            } else {
-                AiTestOutcome.Failure("服务暂时不可用（503）")
+            401, 403 -> when {
+                service == AiService.MODEL_3D ->
+                    AiTestOutcome.Failure("key 无效或区域选错，请核对中国大陆（.com）与国际站（.ai）（$status）")
+                status == 403 && (code == "AllocationQuota.FreeTierOnly" || code == "insufficient_quota") ->
+                    AiTestOutcome.Failure("免费额度已用完，请在服务商控制台关闭「仅使用免费额度」或充值（403）")
+                else ->
+                    AiTestOutcome.Failure("key 无效或没有权限（$status）")
             }
-            in 500..599 -> AiTestOutcome.Failure("服务暂时不可用（$status）")
+            404 -> AiTestOutcome.Failure(
+                when (service) {
+                    AiService.LLM, AiService.VISION -> "地址或模型名不对（404）"
+                    AiService.MODEL_3D -> "服务暂未开启 3D 生成或地址不对（404）"
+                    else -> "接口不存在（404）"
+                },
+            )
+            429 -> errorMessage(body)?.let { AiTestOutcome.Failure("$it（429）") } ?: AiTestOutcome.Failure("请求过于频繁或额度用完（429）")
+            in 500..599 -> when {
+                status == 503 && code == "upstream_not_configured" ->
+                    AiTestOutcome.Failure("云服务尚未配置该上游 Key（503）")
+                else ->
+                    errorMessage(body)?.let { AiTestOutcome.Failure("$it（$status）") }
+                        ?: AiTestOutcome.Failure("服务暂时不可用（$status）")
+            }
             else -> errorMessage(body)?.let { AiTestOutcome.Failure("$it（$status）") } ?: AiTestOutcome.Failure("服务返回 $status")
         }
     }

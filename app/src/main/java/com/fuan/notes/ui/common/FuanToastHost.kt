@@ -188,6 +188,7 @@ internal fun FuanToastHost(
             FuanToastDefaults.ForwardOffset,
         ),
         enableMaterialBackground = false,
+        focusable = false,
         cornerRadius = 0.dp,
     ) {
         key(item.id) {

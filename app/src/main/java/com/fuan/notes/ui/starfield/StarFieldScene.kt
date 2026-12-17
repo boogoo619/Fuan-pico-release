@@ -12,6 +12,8 @@ import com.fuan.notes.core.ai.StarGroup
 import com.fuan.notes.core.starfield.DEG
 import com.fuan.notes.core.starfield.StarAngularBox
 import com.fuan.notes.core.starfield.StarFieldArrangement
+import com.fuan.notes.core.starfield.StarFieldFilter
+import com.fuan.notes.core.starfield.StarFieldFilterMath
 import com.fuan.notes.core.starfield.StarFieldFlight
 import com.fuan.notes.core.starfield.StarFieldFront
 import com.fuan.notes.core.starfield.StarFieldHash
@@ -27,6 +29,7 @@ import com.fuan.notes.core.starfield.StarFrontDrag
 import com.fuan.notes.core.starfield.StarFrontGroups
 import com.fuan.notes.core.starfield.StarFrontShield
 import com.fuan.notes.core.starfield.StarHitSizing
+import com.fuan.notes.core.starfield.StarLinkAvoidance
 import com.fuan.notes.core.starfield.StarMagnitude
 import com.fuan.notes.core.starfield.StarOrb
 import com.fuan.notes.core.starfield.StarPinchHit
@@ -212,13 +215,18 @@ class StarFieldScene(
 
     // —— 视角与状态 ——
     var isUserInteracting = false
-    var focusedFolder: String? = null
+    var activeFilter: StarFieldFilter? = null
         set(v) {
             if (field != v) {
                 field = v
                 refreshOverlay()
                 constellationLinksDirty = true
             }
+        }
+    var focusedFolder: String?
+        get() = (activeFilter as? StarFieldFilter.Folder)?.folder
+        set(v) {
+            activeFilter = v?.let { StarFieldFilter.Folder(it) }
         }
     var selected by mutableStateOf<Int?>(null)
         private set
@@ -232,8 +240,8 @@ class StarFieldScene(
             val g = graph ?: return StarFieldOverlay.Base()
             var visible = GuideWaveSweep.visibleRelevance(aiRelevance, revealed, waveGating)
             if (waveGating && visible?.isEmpty() == true) visible = null
-            val focusedIndices = focusedFolder?.let { f ->
-                g.nodes.indices.filter { g.nodes[it].folder == f }.toSet().takeIf { it.isNotEmpty() }
+            val focusedIndices = activeFilter?.let { filter ->
+                StarFieldFilterMath.matchingIndices(g, filter).takeIf { it.isNotEmpty() }
             }
             return StarFieldOverlay.Base(
                 relevance = visible?.mapNotNull { (k, v) -> g.indexOf[k]?.let { it to v } }?.toMap(),
@@ -1037,7 +1045,7 @@ class StarFieldScene(
             if (reduceMotion) 1f else min(((now - s) / StarFieldIgnition.DARK_ADAPT).toFloat(), 1f)
         } ?: 0f
         val readingBackground = cardPaths.isNotEmpty() || aiGathered != null
-        val focusedBackground = selected != null || aiRelevance != null || focusedFolder != null
+        val focusedBackground = selected != null || aiRelevance != null || activeFilter != null
         val lightTarget = when {
             readingBackground -> 0.28f
             focusedBackground -> 0.43f
@@ -1583,33 +1591,43 @@ class StarFieldScene(
         effectiveHover: Int?,
     ) {
         val batch = constellationLinkBatch ?: return
-        val focused = focusedFolder
+        val filter = activeFilter
         val showHover = effectiveHover != null && effectiveHover != selected && effectiveHover in g.nodes.indices
         val tetherIdx = selected?.takeIf { frontPath(it) != null }
 
         // 静谧默认观星态：零连线！
-        if (focused == null && !showHover && tetherIdx == null) {
+        if (filter == null && !showHover && tetherIdx == null) {
             batch.clear()
             return
         }
 
-        val halfW = (CONSTELLATION_HALF_WIDTH / max(seaPose.scale, 0.25f)).coerceIn(0.0012f, 0.0048f)
+        val scale = max(seaPose.scale, 0.25f)
+        val avoidR = StarLinkAvoidance.WORLD_AVOID_RADIUS / scale
+        val fadeInner = StarLinkAvoidance.WORLD_FADE_INNER / scale
+        val fadeOuter = StarLinkAvoidance.WORLD_FADE_OUTER / scale
+        val halfW = (CONSTELLATION_HALF_WIDTH / scale).coerceIn(0.0012f, 0.0048f)
         batch.beginWrite()
 
         val drawnPairs = HashSet<Long>()
         fun pairKey(a: Int, b: Int): Long = if (a < b) (a.toLong() shl 32) or b.toLong() else (b.toLong() shl 32) or a.toLong()
 
-        // 1) 文件夹星座聚焦（0.16 alpha）
-        if (focused != null) {
-            val b = 0.16f * fade
-            for (l in g.links) {
-                if (g.nodes[l.a].folder == focused && g.nodes[l.b].folder == focused) {
-                    val pa = positions.getOrNull(l.a) ?: continue
-                    val pb = positions.getOrNull(l.b) ?: continue
-                    val ca = starlightTint(StarFieldAtlas.folderColors[colorIndex[l.a]])
-                    val cb = starlightTint(StarFieldAtlas.folderColors[colorIndex[l.b]])
-                    batch.addArc(pa, pb, ca, cb, b, halfW, eyeLocal, grow = 1f)
-                    drawnPairs += pairKey(l.a, l.b)
+        // 1) 三态筛选星座聚焦（0.16 alpha，子集内部连线）
+        if (filter != null) {
+            val matched = StarFieldFilterMath.matchingIndices(g, filter)
+            if (matched.isNotEmpty()) {
+                val b = 0.16f * fade
+                for (l in g.links) {
+                    if (l.a in matched && l.b in matched) {
+                        val pa = positions.getOrNull(l.a) ?: continue
+                        val pb = positions.getOrNull(l.b) ?: continue
+                        val ca = starlightTint(StarFieldAtlas.folderColors[colorIndex[l.a]])
+                        val cb = starlightTint(StarFieldAtlas.folderColors[colorIndex[l.b]])
+                        batch.addArc(
+                            pa, pb, ca, cb, b, halfW, eyeLocal, grow = 1f,
+                            avoidRadius = avoidR, fadeInner = fadeInner, fadeOuter = fadeOuter,
+                        )
+                        drawnPairs += pairKey(l.a, l.b)
+                    }
                 }
             }
         }
@@ -1625,7 +1643,10 @@ class StarFieldScene(
                     if (!drawnPairs.add(pairKey(hIdx, j))) continue
                     val pb = positions.getOrNull(j) ?: continue
                     val cb = starlightTint(StarFieldAtlas.folderColors[colorIndex[j]])
-                    batch.addArc(pa, pb, ca, cb, b, halfW, eyeLocal, grow = 1f)
+                    batch.addArc(
+                        pa, pb, ca, cb, b, halfW, eyeLocal, grow = 1f,
+                        avoidRadius = avoidR, fadeInner = fadeInner, fadeOuter = fadeOuter,
+                    )
                 }
             }
         }
@@ -1647,6 +1668,9 @@ class StarFieldScene(
                     eye = eyeLocal,
                     grow = 0.65f,
                     fadeAt = 0.65f,
+                    avoidRadius = avoidR,
+                    fadeInner = fadeInner,
+                    fadeOuter = fadeOuter,
                 )
             }
         }
@@ -1658,12 +1682,19 @@ class StarFieldScene(
         val batch = activeLinkBatches[l.slot] ?: return
         val from = positions.getOrNull(l.from) ?: return
         val cFrom = linkTint(StarFieldAtlas.folderColors[colorIndex[l.from]])
-        val halfW = (ACTIVE_LINK_HALF_WIDTH / max(seaPose.scale, 0.25f)).coerceIn(0.0018f, 0.0068f)
+        val scale = max(seaPose.scale, 0.25f)
+        val avoidR = StarLinkAvoidance.WORLD_AVOID_RADIUS / scale
+        val fadeInner = StarLinkAvoidance.WORLD_FADE_INNER / scale
+        val fadeOuter = StarLinkAvoidance.WORLD_FADE_OUTER / scale
+        val halfW = (ACTIVE_LINK_HALF_WIDTH / scale).coerceIn(0.0018f, 0.0068f)
         batch.beginWrite()
         for (j in l.to) {
             val to = positions.getOrNull(j) ?: continue
             val cTo = linkTint(StarFieldAtlas.folderColors[colorIndex[j]])
-            batch.addArc(from, to, cFrom, cTo, ACTIVE_LINK_BRIGHTNESS, halfW, eyeLocal, grow)
+            batch.addArc(
+                from, to, cFrom, cTo, ACTIVE_LINK_BRIGHTNESS, halfW, eyeLocal, grow,
+                avoidRadius = avoidR, fadeInner = fadeInner, fadeOuter = fadeOuter,
+            )
         }
         batch.commit()
     }
@@ -1676,28 +1707,37 @@ class StarFieldScene(
         }
         val from = positions.getOrNull(l.from) ?: return
         val cFrom = linkTint(StarFieldAtlas.folderColors[colorIndex[l.from]])
-        val half = (PULSE_HALF / max(seaPose.scale, 0.25f)).coerceIn(0.004f, 0.016f)
+        val scale = max(seaPose.scale, 0.25f)
+        val avoidR = StarLinkAvoidance.WORLD_AVOID_RADIUS / scale
+        val fadeInner = StarLinkAvoidance.WORLD_FADE_INNER / scale
+        val fadeOuter = StarLinkAvoidance.WORLD_FADE_OUTER / scale
+        val half = (PULSE_HALF / scale).coerceIn(0.004f, 0.016f)
         var q = 0
         for ((idx, j) in l.to.withIndex()) {
             val to = positions.getOrNull(j) ?: continue
             val cTo = linkTint(StarFieldAtlas.folderColors[colorIndex[j]])
-            val ctrl = StarCurvedLinkBatch.controlPoint(from, to)
+            val ctrl = StarLinkAvoidance.controlPoint(from, to, eyeLocal, avoidR)
             for (k in 0 until PULSES_PER_LINK) {
                 if (q >= linkPulseCapacity) break
                 val phase = ((now * 0.55 + idx * 0.17 + k.toFloat() / PULSES_PER_LINK) % 1.0).toFloat()
                 if (phase > grow) {
                     batch.hide(q)
                 } else {
-                    val pos = StarCurvedLinkBatch.bezier(from, ctrl, to, phase)
+                    val pos = StarLinkAvoidance.bezier(from, ctrl, to, phase)
+                    val eyeFade = StarLinkAvoidance.eyeFade(pos, eyeLocal, fadeInner, fadeOuter)
                     val env = sin(PI * (phase / max(grow, 0.01f)))
-                    val c = cFrom + (cTo - cFrom) * phase
-                    val b = env * 0.58f
-                    val col = StarFieldAtlas.pack(
-                        min(1f, c.x * b),
-                        min(1f, c.y * b),
-                        min(1f, c.z * b),
-                    )
-                    batch.quad(q, pos, half * (0.7f + 0.35f * env), StarFieldAtlas.Cell.DOT, col, eyeLocal)
+                    val b = env * 0.58f * eyeFade
+                    if (eyeFade < 0.01f || b < 0.01f) {
+                        batch.hide(q)
+                    } else {
+                        val c = cFrom + (cTo - cFrom) * phase
+                        val col = StarFieldAtlas.pack(
+                            min(1f, c.x * b),
+                            min(1f, c.y * b),
+                            min(1f, c.z * b),
+                        )
+                        batch.quad(q, pos, half * (0.7f + 0.35f * env), StarFieldAtlas.Cell.DOT, col, eyeLocal)
+                    }
                 }
                 q++
             }
@@ -1832,9 +1872,15 @@ class StarFieldScene(
 
         // 分组名：没有选中且没有聚拢/AI高亮时显示；推送到星穹后方以保持相同视角大小而不遮挡高空星射线
         val groupsOn = labelsOn && selected == null && flight == null && aiGathered == null && aiRelevance == null
+        val timeMatched = (activeFilter as? StarFieldFilter.TimeCursor)?.let { StarFieldFilterMath.matchingIndices(g, it) }
         panels.groupNames.forEachIndexed { k, s ->
             val l = groupNameData.getOrNull(k)
-            val focusMatch = focusedFolder == null || l?.text == focusedFolder
+            val focusMatch = when (val f = activeFilter) {
+                null -> true
+                is StarFieldFilter.Folder -> l?.text == f.folder.ifEmpty { "根目录" }
+                is StarFieldFilter.Tag -> l?.text == (if (f.tagGroup == StarFieldLayout.UNTAGGED) "无标签" else f.tagGroup)
+                is StarFieldFilter.TimeCursor -> l != null && timeMatched != null && l.members.any { it in timeMatched }
+            }
             s.target = if (groupsOn && l != null && s.owner != null && focusMatch) 1f else 0f
             if (reduceMotion) s.step(1f, 0f, 0f) else s.step(dt, 0.32f, 0.24f)
             if (s.opacity <= 0f || l == null) return@forEachIndexed

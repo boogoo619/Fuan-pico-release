@@ -5,7 +5,7 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -13,9 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -29,7 +27,17 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -44,17 +52,16 @@ import com.fuan.notes.data.VaultRepository
 import com.fuan.notes.ui.common.FuanMotion
 import com.fuan.notes.ui.common.FuanToastHost
 import com.fuan.notes.ui.common.FuanToastHostState
+import com.fuan.notes.ui.common.SpatialBackHandler
 import com.fuan.notes.ui.note.NotePalette
 import com.fuan.notes.ui.note.WindowChromePalette
-import com.fuan.notes.ui.shell.AiServicesPage
+import com.fuan.notes.ui.shell.AiServicesSheet
 import com.fuan.notes.ui.shell.ShellMetrics
 import com.fuan.notes.ui.shell.ShellTiers
 import com.fuan.notes.ui.shell.SubwindowGeometry
 import com.pico.spatial.ui.design.Button
 import com.pico.spatial.ui.design.PicoTheme
-import com.pico.spatial.ui.design.ScrollIndicator
 import com.pico.spatial.ui.design.Text
-import com.pico.spatial.ui.design.windows.Sheet
 import com.pico.spatial.ui.design.windows.Subwindow
 import com.pico.spatial.ui.design.windows.SubwindowPlacement
 import com.pico.spatial.ui.foundation.geometry.DpOffset3D
@@ -214,6 +221,20 @@ private fun WindowContainerScope.PhotoStandaloneContent(
     }
     var showAiSettingsSheet by remember { mutableStateOf(false) }
     var darkroomEnabled by remember { mutableStateOf(false) }
+    var aiPanelFocused by remember { mutableStateOf(false) }
+    val rootFocus = remember { FocusRequester() }
+    val handleStandaloneBack: () -> Unit = {
+        when {
+            showAiSettingsSheet -> {
+                showAiSettingsSheet = false
+                photoAi.refreshConfigStatus()
+            }
+            noteOrganizer.isOpen -> noteOrganizer.discard()
+            photoAi.isOpen -> photoAi.close()
+            else -> navigator.closeWindowContainer()
+        }
+    }
+    SpatialBackHandler(enabled = true, onBack = handleStandaloneBack)
     val chromePalette = WindowChromePalette.of(repo.settings.theme)
     val notePalette = NotePalette.of(repo.settings.theme)
     val windowShape = RoundedCornerShape(ShellMetrics.WindowRadius)
@@ -240,9 +261,29 @@ private fun WindowContainerScope.PhotoStandaloneContent(
         return
     }
 
+    val standaloneKeyModifier = Modifier.onPreviewKeyEvent { e ->
+        if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+        if (e.key == Key.Escape) {
+            handleStandaloneBack()
+            return@onPreviewKeyEvent true
+        }
+        if ((e.isCtrlPressed || e.isMetaPressed) && e.key == Key.J) {
+            if (photoAi.isOpen && photoAi.currentPath == activePath) {
+                photoAi.close()
+            } else {
+                photoAi.openFor(activePath)
+            }
+            return@onPreviewKeyEvent true
+        }
+        false
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .then(standaloneKeyModifier)
+            .focusRequester(rootFocus)
+            .focusable()
             .onSizeChanged {
                 windowWidth = with(density) { it.width.toDp() }
                 windowHeight = with(density) { it.height.toDp() }
@@ -259,9 +300,10 @@ private fun WindowContainerScope.PhotoStandaloneContent(
             palette = chromePalette,
             windowWidth = windowWidth,
             aiOpen = photoAi.isOpen || noteOrganizer.isOpen,
+            aiInputFocused = aiPanelFocused,
             darkroomEnabled = darkroomEnabled,
             onToggleDarkroom = { darkroomEnabled = !darkroomEnabled },
-            onClose = {},
+            onClose = handleStandaloneBack,
             onOpenStandalone = null,
             onAskAi = onAskAi ?: { path ->
                 if (photoAi.isOpen && photoAi.currentPath == path) {
@@ -282,6 +324,7 @@ private fun WindowContainerScope.PhotoStandaloneContent(
                     .align(Alignment.CenterEnd)
                     .width(fallbackW)
                     .heightIn(max = fallbackH)
+                    .onFocusChanged { aiPanelFocused = it.hasFocus }
                     .zIndex(25f),
             ) {
                 if (noteOrganizer.isOpen) {
@@ -320,7 +363,12 @@ private fun WindowContainerScope.PhotoStandaloneContent(
             offset = DpOffset3D(SubwindowGeometry.Gap, 0.dp, 0.dp),
             rotation3D = SubwindowGeometry.rotationForRightSubwindow(animatedDegree),
         ) {
-            Box(Modifier.fillMaxSize()) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .then(standaloneKeyModifier)
+                    .onFocusChanged { aiPanelFocused = it.hasFocus },
+            ) {
                 if (noteOrganizer.isOpen) {
                     StartPagePhotoAiPanel(
                         controller = noteOrganizer,
@@ -348,26 +396,14 @@ private fun WindowContainerScope.PhotoStandaloneContent(
     FuanToastHost(state = toastHost, windowWidth = windowWidth)
 
     if (showAiSettingsSheet) {
-        val aiScroll = rememberScrollState()
-        Sheet(
-            onDismissRequest = {
+        AiServicesSheet(
+            windowWidth = windowWidth,
+            windowHeight = windowHeight,
+            onDismiss = {
                 showAiSettingsSheet = false
                 photoAi.refreshConfigStatus()
             },
-            title = { Text("AI 服务") },
-        ) {
-            Box(Modifier.width(560.dp).heightIn(max = 600.dp)) {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(aiScroll)
-                        .padding(bottom = 16.dp),
-                ) {
-                    AiServicesPage()
-                }
-                ScrollIndicator(state = aiScroll, orientation = Orientation.Vertical)
-            }
-        }
+        )
     }
 }
 

@@ -37,6 +37,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -50,14 +51,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -78,9 +83,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import com.fuan.notes.app.DebugProps
 import com.fuan.notes.app.Fuan
 import com.fuan.notes.core.ai.AgentOutcome
 import com.fuan.notes.core.ai.CanvasLightboxPhotoContext
+import com.fuan.notes.core.ai.VoiceAgentRunner
 import com.fuan.notes.core.canvas.CanvasItemKind
 import com.fuan.notes.core.editor.EditState
 import com.fuan.notes.core.settings.ResolvedSession
@@ -101,6 +108,8 @@ import com.fuan.notes.core.vault.FileKind
 import com.fuan.notes.core.vault.VaultPaths
 import com.fuan.notes.data.StartupPrefs
 import com.fuan.notes.data.VaultRepository
+import com.fuan.notes.data.ai.CloudAiConsent
+import com.fuan.notes.ui.canvas.CanvasSelection
 import com.fuan.notes.ui.canvas.CanvasToolbar
 import com.fuan.notes.ui.canvas.CanvasToolbarMetrics
 import com.fuan.notes.ui.canvas.ModelPreviewOverlay
@@ -110,6 +119,7 @@ import com.fuan.notes.ui.common.FuanMotion
 import com.fuan.notes.ui.common.FuanToastHost
 import com.fuan.notes.ui.common.FuanToastHostState
 import com.fuan.notes.ui.common.CanvasAiInspectorContent
+import com.fuan.notes.ui.common.CloudAiConsentOverlay
 import com.fuan.notes.ui.common.DialogButtonRow
 import com.fuan.notes.ui.common.FolderIcon
 import com.fuan.notes.ui.common.InlineVoiceController
@@ -118,6 +128,7 @@ import com.fuan.notes.ui.common.PhotoIntentContext
 import com.fuan.notes.ui.common.PhotoIntentFloatingBar
 import com.fuan.notes.ui.common.PhotoIntentInputRow
 import com.fuan.notes.ui.common.PhotoQuickIntentChips
+import com.fuan.notes.ui.common.SpatialBackHandler
 import com.fuan.notes.ui.common.WindowGuideLightHost
 import com.fuan.notes.ui.common.icon
 import com.fuan.notes.ui.common.loadBitmap
@@ -533,6 +544,7 @@ private fun WindowContainerScope.ShellContent(
     val chromePalette = WindowChromePalette.of(state.display.theme)
     // 非「显示」类底栏弹层（反链 / 插入 / 更多）打开时，平滑压暗后方主笔记窗、左侧侧栏与顶部标签栏。
     var backdropDimmed by remember { mutableStateOf(false) }
+    var sidebarSearchFocusTick by remember { mutableIntStateOf(0) }
     LaunchedEffect(state.currentId, state.comparing, state.page?.isNote) {
         if (state.comparing || state.page?.isNote != true) backdropDimmed = false
     }
@@ -571,6 +583,7 @@ private fun WindowContainerScope.ShellContent(
     val previewModelDialog = activePage?.dialog as? PageDialog.PreviewModel
     var lightboxCurrentPath by remember(viewImageDialog) { mutableStateOf(viewImageDialog?.path) }
     var lightboxDarkroom by remember(viewImageDialog == null) { mutableStateOf(false) }
+    var photoAiPanelFocused by remember(viewImageDialog == null) { mutableStateOf(false) }
     LaunchedEffect(viewImageDialog) {
         if (viewImageDialog == null && photoAi.isOpen) {
             photoAi.close()
@@ -672,38 +685,237 @@ private fun WindowContainerScope.ShellContent(
 
     val toggleCommandBar = {
         when {
+            viewImageDialog != null -> toggleLightboxPhotoAi(lightboxCurrentPath ?: viewImageDialog.path)
             activeNoteAi != null -> activeNoteAi.toggleCommandBar()
             activeCanvasAi != null -> activeCanvasAi.commandBarOpen = !activeCanvasAi.commandBarOpen
         }
     }
 
-    val commandShortcutModifier = Modifier.onPreviewKeyEvent { e ->
-        if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-        if (e.key == Key.Escape && previewModelDialog != null) {
-            state.page?.dialog = null
-            return@onPreviewKeyEvent true
-        }
-        if (!(e.isCtrlPressed || e.isMetaPressed)) return@onPreviewKeyEvent false
-        when (e.key) {
-            Key.J -> if (activeNoteAi != null || activeCanvasAi != null) {
-                toggleCommandBar()
+    val activeCanvasState = state.page?.takeIf { it.isCanvas && !state.comparing }?.canvas
+    val activeNoteCtrl = activePage?.takeIf { it.isNote }?.editor
+    val dismissTarget = ShellDismissOrder.resolve(
+        ShellDismissSnapshot(
+            hasCommandOrPhotoIntentBar = activeNoteAi?.commandBarOpen == true ||
+                activeCanvasAi?.commandBarOpen == true ||
+                activeNoteAi?.photoIntentTarget != null ||
+                activeCanvasAi?.photoIntentTarget != null,
+            hasPostCaptureSheet = pendingPostCapture != null,
+            photoAiOpen = photoAiOpen,
+            photoLightboxOpen = viewImageDialog != null,
+            modelPreviewOpen = previewModelDialog != null,
+            hasShellOrPageDialog = state.dialog != null ||
+                (state.page?.dialog != null && viewImageDialog == null && previewModelDialog == null),
+            hasToolbarPanelOrMenu = activeNoteCtrl?.toolbarPanelOpen == true ||
+                activeCanvasState?.let {
+                    it.panel != null || it.menuFor != null || it.groupConfirmation != null ||
+                        it.renamingGroup != null || it.renamingModel != null || it.labelingEdge != null
+                } == true,
+            sidebarSearching = sidebarOpen && !state.comparing && !minimal && state.sidebar.searching,
+            hasNoteAiPendingDiff = activeNoteAi?.let {
+                (it.draft != null || it.pendingTagDiff != null) && !it.busy
+            } == true,
+            noteEditing = activePage?.isNote == true && activePage.editing,
+            hasCanvasSubstate = activeCanvasState?.let {
+                it.editingId != null || it.isDrawing || it.connectingFrom != null ||
+                    it.isSelecting || it.selection != CanvasSelection.None
+            } == true,
+            rightAiPanelOpen = activeRightRoute != null && !photoAiOpen,
+        ),
+    )
+
+    val performDismiss: (ShellDismissTarget) -> Boolean = { target ->
+        when (target) {
+            ShellDismissTarget.COMMAND_OR_PHOTO_INTENT -> {
+                if (activeNoteAi?.commandBarOpen == true) {
+                    activeNoteAi.dismissCommandBar(restoreFocus = true)
+                }
+                if (activeCanvasAi?.commandBarOpen == true) {
+                    activeCanvasAi.commandBarOpen = false
+                }
+                if (activeNoteAi?.photoIntentTarget != null) {
+                    activeNoteAi.dismissPhotoIntent()
+                }
+                if (activeCanvasAi?.photoIntentTarget != null) {
+                    activeCanvasAi.dismissPhotoIntent()
+                }
                 true
-            } else false
-            Key.E -> if (activePage?.isNote == true && !activePage.editing && activePage.editor != null) {
-                activePage.editing = true
+            }
+            ShellDismissTarget.POST_CAPTURE_SHEET -> {
+                pendingPostCapture = null
                 true
-            } else false
-            Key.Equals, Key.Plus, Key.NumPadAdd -> if (activePage?.isNote == true) {
-                state.updateDisplay { it.withBodyFontSize(it.bodyFontSize + com.fuan.notes.core.settings.EditorTypography.STEP) }
+            }
+            ShellDismissTarget.PHOTO_AI_PANEL -> {
+                photoAi.close()
                 true
-            } else false
-            Key.Minus, Key.NumPadSubtract -> if (activePage?.isNote == true) {
-                state.updateDisplay { it.withBodyFontSize(it.bodyFontSize - com.fuan.notes.core.settings.EditorTypography.STEP) }
+            }
+            ShellDismissTarget.PHOTO_LIGHTBOX -> {
+                photoAi.close()
+                state.page?.dialog = null
                 true
-            } else false
-            else -> false
+            }
+            ShellDismissTarget.MODEL_PREVIEW -> {
+                state.page?.dialog = null
+                true
+            }
+            ShellDismissTarget.SHELL_OR_PAGE_DIALOG -> {
+                if (state.dialog != null) state.dialog = null
+                else state.page?.dialog = null
+                true
+            }
+            ShellDismissTarget.TOOLBAR_PANEL -> {
+                activeNoteCtrl?.onDismissToolbarPanel?.invoke()
+                activeCanvasState?.let { c ->
+                    c.panel = null
+                    c.menuFor = null
+                    c.dismissGroupAction()
+                    c.renamingGroup = null
+                    c.renamingModel = null
+                    c.labelingEdge = null
+                }
+                true
+            }
+            ShellDismissTarget.SIDEBAR_SEARCH -> {
+                state.sidebar.endSearch()
+                true
+            }
+            ShellDismissTarget.NOTE_AI_DIFF -> {
+                activeNoteAi?.discard()
+                true
+            }
+            ShellDismissTarget.NOTE_EDITING -> {
+                if (activePage?.isNote == true && activePage.editing) {
+                    activePage.editing = false
+                    activePage.repo.flushAll()
+                }
+                true
+            }
+            ShellDismissTarget.CANVAS_SUBSTATE -> {
+                activeCanvasState?.let { c ->
+                    when {
+                        c.editingId != null -> c.finishEditing()
+                        c.isDrawing -> c.exitDrawMode()
+                        c.connectingFrom != null -> c.tapBackground(null)
+                        c.isSelecting -> c.toggleSelecting()
+                        c.selection != CanvasSelection.None -> c.selection = CanvasSelection.None
+                    }
+                }
+                true
+            }
+            ShellDismissTarget.RIGHT_AI_PANEL -> {
+                when (activeRightRoute) {
+                    RightAiRoute.START_PAGE_PHOTO_AI -> startPagePhotoAi.discard()
+                    RightAiRoute.NOTE_AI -> activeNoteAi?.inspectorOpen = false
+                    RightAiRoute.CANVAS_AI -> activeCanvasAi?.let {
+                        if (it.confirmRequest != null) it.answerConfirm(false) else it.inspectorOpen = false
+                    }
+                    RightAiRoute.PHOTO_AI, null -> Unit
+                }
+                true
+            }
+            ShellDismissTarget.NONE -> false
         }
     }
+
+    SpatialBackHandler(enabled = dismissTarget != ShellDismissTarget.NONE) {
+        performDismiss(dismissTarget)
+    }
+
+    val isImeProtectedEscapeTarget = dismissTarget == ShellDismissTarget.NOTE_EDITING ||
+        (dismissTarget == ShellDismissTarget.CANVAS_SUBSTATE && activeCanvasState?.editingId != null)
+
+    val commandShortcutModifier = Modifier
+        .onPreviewKeyEvent { e ->
+            if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+            if (e.key == Key.Escape) {
+                if (isImeProtectedEscapeTarget) return@onPreviewKeyEvent false
+                return@onPreviewKeyEvent performDismiss(dismissTarget)
+            }
+            val diffAi = activeNoteAi?.takeIf { (it.draft != null || it.pendingTagDiff != null) && !it.busy }
+            if (e.isCtrlPressed && e.key == Key.Tab && viewImageDialog == null && state.tabs.size > 1) {
+                val curIdx = state.tabs.indexOfFirst { it.id == state.currentId }.coerceAtLeast(0)
+                val step = if (e.isShiftPressed) -1 else 1
+                val nextIdx = (curIdx + step + state.tabs.size) % state.tabs.size
+                state.select(state.tabs[nextIdx].id)
+                return@onPreviewKeyEvent true
+            }
+            if (e.isAltPressed && !e.isCtrlPressed && !e.isMetaPressed && viewImageDialog == null) {
+                when (e.key) {
+                    Key.DirectionLeft -> if (activePage != null && !activePage.editing && activeCanvasState?.editingId == null && state.dialog == null && !(sidebarOpen && state.sidebar.searching)) {
+                        activePage.back()
+                        return@onPreviewKeyEvent true
+                    }
+                    Key.DirectionRight -> if (activePage != null && !activePage.editing && activeCanvasState?.editingId == null && state.dialog == null && !(sidebarOpen && state.sidebar.searching)) {
+                        activePage.forward()
+                        return@onPreviewKeyEvent true
+                    }
+                    Key.DirectionUp -> if (diffAi != null) {
+                        diffAi.prevChange()
+                        return@onPreviewKeyEvent true
+                    }
+                    Key.DirectionDown -> if (diffAi != null) {
+                        diffAi.nextChange()
+                        return@onPreviewKeyEvent true
+                    }
+                    else -> Unit
+                }
+            }
+            if (!(e.isCtrlPressed || e.isMetaPressed)) return@onPreviewKeyEvent false
+            when (e.key) {
+                Key.J -> if (viewImageDialog != null || activeNoteAi != null || activeCanvasAi != null) {
+                    toggleCommandBar()
+                    true
+                } else false
+                Key.E -> if (viewImageDialog == null && activePage?.isNote == true && !activePage.editing && activePage.editor != null) {
+                    activePage.editing = true
+                    true
+                } else false
+                Key.T -> if (!e.isShiftPressed && viewImageDialog == null && state.dialog == null) {
+                    state.addStartTab()
+                    true
+                } else false
+                Key.W -> if (!e.isShiftPressed && viewImageDialog == null && state.dialog == null && state.tabs.size > 1) {
+                    state.current?.let { state.close(it.id) }
+                    true
+                } else false
+                Key.Backslash -> if (!state.comparing && !minimal) {
+                    sidebarOpen = !sidebarOpen
+                    true
+                } else false
+                Key.F -> if (e.isShiftPressed && !state.comparing && !minimal) {
+                    sidebarOpen = true
+                    state.sidebar.searching = true
+                    sidebarSearchFocusTick++
+                    true
+                } else false
+                Key.Enter, Key.NumPadEnter -> {
+                    val draft = diffAi?.draft
+                    if (draft != null && draft.conflictAt == null) {
+                        diffAi.apply(draft.id)
+                        true
+                    } else false
+                }
+                Key.Equals, Key.Plus, Key.NumPadAdd -> if (viewImageDialog == null && activePage?.isNote == true) {
+                    state.updateDisplay { it.withBodyFontSize(it.bodyFontSize + com.fuan.notes.core.settings.EditorTypography.STEP) }
+                    true
+                } else false
+                Key.Minus, Key.NumPadSubtract -> if (viewImageDialog == null && activePage?.isNote == true) {
+                    state.updateDisplay { it.withBodyFontSize(it.bodyFontSize - com.fuan.notes.core.settings.EditorTypography.STEP) }
+                    true
+                } else false
+                Key.Zero -> if (viewImageDialog == null && activePage?.isNote == true && activeCanvasState?.editingId == null && state.dialog == null) {
+                    state.updateDisplay { it.withBodyFontSize(com.fuan.notes.core.settings.EditorTypography.DEFAULT) }
+                    true
+                } else false
+                else -> false
+            }
+        }
+        .onKeyEvent { e ->
+            if (e.type == KeyEventType.KeyDown && e.key == Key.Escape && isImeProtectedEscapeTarget) {
+                performDismiss(dismissTarget)
+            } else {
+                false
+            }
+        }
 
     if (state.comparing) {
         val restore = state.compareRestoreSize
@@ -728,6 +940,7 @@ private fun WindowContainerScope.ShellContent(
                         compact = true,
                         interactionLocked = interactionLocked || (state.page?.dialog is PageDialog.ViewImage) || (state.page?.dialog is PageDialog.PreviewModel),
                         hiddenForLightbox = viewImageDialog != null,
+                        onEscape = { performDismiss(dismissTarget) },
                         onUserInteract = onUserInteract,
                     )
                 }
@@ -751,6 +964,7 @@ private fun WindowContainerScope.ShellContent(
                 dimOverlayColor = dimOverlayColor,
                 blankContent = blankContent,
                 hiddenForLightbox = viewImageDialog != null,
+                onEscape = { performDismiss(dismissTarget) },
                 onStartPageCapture = {
                     launchCaptureFor(CaptureEntryKind.START_PAGE, null, state.sidebar.folder)
                 },
@@ -798,12 +1012,14 @@ private fun WindowContainerScope.ShellContent(
             placement = SubwindowPlacement.Left,
             offset = DpOffset3D(-SubwindowGeometry.Gap, 0.dp, 0.dp),
             rotation3D = SubwindowGeometry.rotationForLeftSubwindow(animatedSidebarDegree),
+            focusable = state.sidebar.searching,
         ) {
-            Box(Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxSize().then(commandShortcutModifier)) {
                 Sidebar(
                     state = state,
                     palette = chromePalette,
                     onCapture = { folder -> launchCaptureFor(CaptureEntryKind.SIDEBAR, null, folder) },
+                    searchFocusTick = sidebarSearchFocusTick,
                 )
                 if (dimOverlayColor.alpha > 0f) {
                     Box(Modifier.fillMaxSize().background(dimOverlayColor).consumeAllPointers())
@@ -819,7 +1035,16 @@ private fun WindowContainerScope.ShellContent(
             offset = DpOffset3D(SubwindowGeometry.Gap, 0.dp, 0.dp),
             rotation3D = SubwindowGeometry.rotationForRightSubwindow(animatedSidebarDegree),
         ) {
-            Box(Modifier.fillMaxSize()) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .then(commandShortcutModifier)
+                    .onFocusChanged {
+                        if (activeRightRoute == RightAiRoute.PHOTO_AI) {
+                            photoAiPanelFocused = it.hasFocus
+                        }
+                    },
+            ) {
                 AiRightPanelBody(
                     route = activeRightRoute,
                     photoAi = photoAi,
@@ -856,6 +1081,7 @@ private fun WindowContainerScope.ShellContent(
         offset = DpOffset3D(0.dp, (-8).dp, 0.dp),
         cornerRadius = TabBarMetrics.Radius,
         enableMaterialBackground = !chromePalette.usesPaperAugmentBar,
+        focusable = false,
     ) {
         val tabBarShape = RoundedCornerShape(TabBarMetrics.Radius)
         Box(Modifier.clip(tabBarShape)) {
@@ -939,6 +1165,7 @@ private fun WindowContainerScope.ShellContent(
         Box(
             Modifier
                 .fillMaxSize()
+                .then(commandShortcutModifier)
                 .zIndex(25f)
                 .clip(RoundedCornerShape(ShellMetrics.WindowRadius))
                 .background(chromePalette.dimScrim)
@@ -1045,8 +1272,12 @@ private fun WindowContainerScope.ShellContent(
             },
         )
     }
+    var floatingPhotoVoiceActive by remember(floatingPhotoVoice) { mutableStateOf(true) }
     DisposableEffect(floatingPhotoVoice) {
-        onDispose { floatingPhotoVoice.dispose() }
+        onDispose {
+            floatingPhotoVoiceActive = false
+            floatingPhotoVoice.dispose()
+        }
     }
     LaunchedEffect(activePhotoIntentPaths == null) {
         if (activePhotoIntentPaths == null) floatingPhotoVoice.stop()
@@ -1069,7 +1300,15 @@ private fun WindowContainerScope.ShellContent(
             voiceEndMode = floatingPhotoVoice.currentEndMode(),
             windowWidth = windowWidth,
             palette = chromePalette,
-            onVoicePress = { floatingPhotoVoice.press() },
+            onVoicePress = {
+                if (floatingPhotoVoice.runnerState == VoiceAgentRunner.State.IDLE) {
+                    CloudAiConsent.runWithConsent(context) {
+                        if (floatingPhotoVoiceActive) floatingPhotoVoice.press()
+                    }
+                } else {
+                    floatingPhotoVoice.press()
+                }
+            },
             onDismiss = {
                 floatingPhotoVoice.stop()
                 if (activePhotoIntentIsNote) activeNoteAi?.dismissPhotoIntent()
@@ -1101,7 +1340,7 @@ private fun WindowContainerScope.ShellContent(
             onSubmit = { activeCanvasAi.runText(it) },
         )
     }
-    ShellDialogs(state)
+    ShellDialogs(state, windowWidth, windowHeight)
     val postCapture = pendingPostCapture
     if (postCapture != null) {
         PostCaptureSheet(
@@ -1135,13 +1374,15 @@ private fun WindowContainerScope.ShellContent(
         )
     }
     if (viewImageDialog != null) {
-        PhotoLightboxOverlay(
+        Box(Modifier.fillMaxSize().then(commandShortcutModifier).zIndex(30f)) {
+            PhotoLightboxOverlay(
             repo = state.repo,
             dialog = viewImageDialog,
             palette = chromePalette,
             windowTheme = state.display.theme,
             windowWidth = windowWidth,
             aiOpen = photoAi.isOpen,
+            aiInputFocused = photoAiPanelFocused,
             darkroomEnabled = lightboxDarkroom,
             onToggleDarkroom = { lightboxDarkroom = !lightboxDarkroom },
             useThemedBackdrop = state.comparing,
@@ -1171,7 +1412,8 @@ private fun WindowContainerScope.ShellContent(
                     Box(
                         Modifier
                             .width(fallbackW)
-                            .heightIn(max = fallbackH),
+                            .heightIn(max = fallbackH)
+                            .onFocusChanged { photoAiPanelFocused = it.hasFocus },
                     ) {
                         PhotoAiInspectorContent(
                             ai = photoAi,
@@ -1188,13 +1430,16 @@ private fun WindowContainerScope.ShellContent(
                 }
             } else null,
         )
+        }
     }
     if (previewModelDialog != null) {
-        ModelPreviewOverlay(
-            repo = state.repo,
-            dialog = previewModelDialog,
-            onDismiss = { state.page?.dialog = null },
-        )
+        Box(Modifier.fillMaxSize().then(commandShortcutModifier).zIndex(30f)) {
+            ModelPreviewOverlay(
+                repo = state.repo,
+                dialog = previewModelDialog,
+                onDismiss = { state.page?.dialog = null },
+            )
+        }
     }
     state.page?.let { page ->
         PageDialogs(state, page)
@@ -1212,15 +1457,16 @@ private fun WindowContainerScope.ShellContent(
             )
         }
     }
+    CloudAiConsentOverlay(
+        onOpenAiSettings = {
+            pendingPostCapture = null
+            state.dialog = ShellDialog.AiSettings
+        },
+    )
 }
 
-private fun shellProp(key: String): String = runCatching {
-    val p = Runtime.getRuntime().exec(arrayOf("getprop", key))
-    p.inputStream.bufferedReader().readText().trim().also { p.waitFor() }
-}.getOrDefault("")
-
 /**
- * 调试开关（都在 `/tmp` 之外的手动验收里用，验收后 `setprop … '""'` 清掉）：
+ * 调试开关（仅 Debuggable 构建生效；都在 `/tmp` 之外的手动验收里用，验收后 `setprop … '""'` 清掉）：
  * - `debug.fuan.shell.resize "宽x高"`（dp，默认关）：把本窗口改成这个尺寸，用来检查窄窗形态
  *   （`adb shell setprop debug.fuan.shell.resize 380x700`）。
  * - `debug.fuan.shell.blank 0|1`（默认 1）：拖拽期间是否清空窗口内容（空容器模式）。
@@ -1232,6 +1478,7 @@ private fun ResizeDebugHook(
     onCameraOpen: () -> Unit = {},
 ) {
     val context = LocalContext.current
+    if (!DebugProps.isDebuggable(context)) return
     val density = LocalDensity.current.density
     val currentOnCameraOpen = rememberUpdatedState(onCameraOpen)
     LaunchedEffect(Unit) {
@@ -1241,9 +1488,9 @@ private fun ResizeDebugHook(
         repeat(90) {
             val (value, blank, camOpen) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 Triple(
-                    shellProp("debug.fuan.shell.resize"),
-                    shellProp("debug.fuan.shell.blank"),
-                    shellProp("debug.fuan.camera.open"),
+                    DebugProps.get(context, "debug.fuan.shell.resize"),
+                    DebugProps.get(context, "debug.fuan.shell.blank"),
+                    DebugProps.get(context, "debug.fuan.camera.open"),
                 )
             }
             if (value.isNotEmpty() && value != applied) {
@@ -1287,6 +1534,7 @@ private fun PageCard(
     dimOverlayColor: Color = Color.Transparent,
     blankContent: Boolean = false,
     hiddenForLightbox: Boolean = false,
+    onEscape: (() -> Unit)? = null,
     onStartPageCapture: () -> Unit = {},
 ) {
     val navigator = LocalSpatialNavigator.current
@@ -1338,6 +1586,7 @@ private fun PageCard(
                 },
                 hiddenForResize = hideContent,
                 interactionLocked = viewImageOpen || pillsOpen,
+                onEscape = onEscape,
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -1420,6 +1669,7 @@ internal fun PageContent(
     minimal: Boolean = false,
     interactionLocked: Boolean = false,
     hiddenForLightbox: Boolean = false,
+    onEscape: (() -> Unit)? = null,
     onUserInteract: (() -> Unit)? = null,
 ) {
     val ctrl = page.editor
@@ -1445,6 +1695,7 @@ internal fun PageContent(
                     onChangeFontSize = changeFontSize,
                     hiddenForResize = hiddenForLightbox,
                     interactionLocked = interactionLocked,
+                    onEscape = onEscape,
                     onUserInteract = onUserInteract,
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -1658,8 +1909,12 @@ private fun PostCaptureSheet(
             },
         )
     }
+    var voiceActive by remember(voice) { mutableStateOf(true) }
     DisposableEffect(voice) {
-        onDispose { voice.dispose() }
+        onDispose {
+            voiceActive = false
+            voice.dispose()
+        }
     }
 
     val targetDirLabel = event.origin.folderPath.trim('/').ifEmpty { "仓库根目录" }
@@ -1744,7 +1999,15 @@ private fun PostCaptureSheet(
                     busy = false,
                     placeholder = "说或写下想整理成什么，留空按默认整理…",
                     palette = palette,
-                    onVoicePress = { voice.press() },
+                    onVoicePress = {
+                        if (voice.runnerState == VoiceAgentRunner.State.IDLE) {
+                            CloudAiConsent.runWithConsent(context) {
+                                if (voiceActive) voice.press()
+                            }
+                        } else {
+                            voice.press()
+                        }
+                    },
                     onSubmit = { submitAi(null) },
                     allowEmptySubmit = true,
                 )
@@ -1786,7 +2049,7 @@ private fun PostCaptureSheet(
 // —— 弹层 ——
 
 @Composable
-private fun ShellDialogs(state: ShellState) {
+private fun ShellDialogs(state: ShellState, windowWidth: Dp, windowHeight: Dp) {
     val dismiss = { state.dialog = null }
     when (val d = state.dialog) {
         null -> Unit
@@ -1804,8 +2067,20 @@ private fun ShellDialogs(state: ShellState) {
                 }
             },
         )
-        ShellDialog.Settings -> SettingsSheet(state, onDismiss = dismiss)
-        ShellDialog.AiSettings -> SettingsSheet(state, initialPage = 2, onDismiss = dismiss)
+        ShellDialog.Settings -> SettingsSheet(
+            state = state,
+            windowWidth = windowWidth,
+            windowHeight = windowHeight,
+            initialTab = SettingsTab.GENERAL,
+            onDismiss = dismiss,
+        )
+        ShellDialog.AiSettings -> SettingsSheet(
+            state = state,
+            windowWidth = windowWidth,
+            windowHeight = windowHeight,
+            initialTab = SettingsTab.AI,
+            onDismiss = dismiss,
+        )
         ShellDialog.Trash -> TrashSheet(state, onDismiss = dismiss)
     }
 }
@@ -1816,6 +2091,10 @@ private fun RenameDialog(state: ShellState, path: String, dismiss: () -> Unit) {
     var error by remember(path) { mutableStateOf<String?>(null) }
     val focus = remember { FocusRequester() }
     LaunchedEffect(path) { runCatching { focus.requestFocus() } }
+    val confirmRename: () -> Unit = {
+        error = state.rename(path, name) { state.notify("操作未完成：$it", null, null) }
+        if (error == null) dismiss()
+    }
     Sheet(
         onDismissRequest = dismiss,
         title = { Text("重命名") },
@@ -1827,7 +2106,24 @@ private fun RenameDialog(state: ShellState, path: String, dismiss: () -> Unit) {
             TextField(
                 value = name,
                 onValueChange = { name = it; error = null },
-                modifier = Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = "名称" },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(focus)
+                    .onPreviewKeyEvent { ev ->
+                        if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        when {
+                            (ev.key == Key.Enter || ev.key == Key.NumPadEnter) && !ev.isShiftPressed && !ev.isAltPressed -> {
+                                confirmRename()
+                                true
+                            }
+                            ev.key == Key.Escape -> {
+                                dismiss()
+                                true
+                            }
+                            else -> false
+                        }
+                    }
+                    .semantics { contentDescription = "名称" },
                 placeholder = { Text("名称") },
                 singleLine = true,
                 isError = error != null,
@@ -1835,10 +2131,7 @@ private fun RenameDialog(state: ShellState, path: String, dismiss: () -> Unit) {
             )
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 Button(
-                    onClick = {
-                        error = state.rename(path, name) { state.notify("操作未完成：$it", null, null) }
-                        if (error == null) dismiss()
-                    },
+                    onClick = confirmRename,
                     modifier = Modifier.semantics { contentDescription = "确定" },
                 ) { Text("确定") }
             }

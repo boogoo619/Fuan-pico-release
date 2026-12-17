@@ -3,6 +3,7 @@ package com.fuan.notes.ui.note
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import com.fuan.notes.core.settings.NoteTheme
+import com.fuan.notes.ui.theme.FuanColors
 import com.pico.spatial.ui.design.PicoTheme
 import com.pico.spatial.ui.foundation.vibrant.Vibrant
 import com.pico.spatial.ui.foundation.vibrant.vibrantEffect
@@ -34,22 +35,22 @@ data class NotePalette(
     val propsMoreUnderline: Boolean = false,
 ) {
     companion object {
-        val MistWhite = Color(0xFFFDFDFC)
-        val WarmGray = Color(0xFFFBF8F3)
-        val InkBlack = Color(0xFF1C1C1F)
-        val GlassChipText = Color(0xFF166659)
+        val MistWhite = FuanColors.MistWhite
+        val WarmGray = FuanColors.WarmGray
+        val InkBlack = FuanColors.InkBlack
+        val GlassChipText = FuanColors.TagLight
         val GlassChipFill = Color.White.copy(alpha = 0.70f)
 
         private fun paper(bg: Color, dark: Boolean): NotePalette {
-            val text = if (dark) Color(0xFFF2F2F3) else Color(0xFF1C1C1C)
+            val text = if (dark) FuanColors.LightInk else FuanColors.DarkInk
             return NotePalette(
                 background = bg,
                 text = text,
                 secondary = text.copy(alpha = 0.62f),
                 marker = text.copy(alpha = 0.35f),
-                link = if (dark) Color(0xFF9BC7FF) else Color(0xFF245DA6),
-                unresolved = if (dark) Color(0xFFF2A65A) else Color(0xFFB4561B),
-                tag = if (dark) Color(0xFF8ED7C9) else Color(0xFF166659),
+                link = if (dark) FuanColors.LinkDark else FuanColors.LinkLight,
+                unresolved = if (dark) FuanColors.UnresolvedDark else FuanColors.UnresolvedLight,
+                tag = if (dark) FuanColors.TagDark else FuanColors.TagLight,
                 codeBackground = text.copy(alpha = 0.07f),
                 rule = text.copy(alpha = 0.15f),
                 isDark = dark,
@@ -150,15 +151,15 @@ data class WindowChromePalette(
         if (usesPaperAugmentBar || !isPaper) this else of(NoteTheme.GLASS)
 
     companion object {
-        val WhiteBar = Color(0xFFF3F3F1)
-        val WhitePopup = Color(0xFFF7F7F5)
-        val BlackBar = Color(0xFF161619)
-        val BlackPopup = Color(0xFF242429)
+        val WhiteBar = FuanColors.WhiteBar
+        val WhitePopup = FuanColors.WhitePopup
+        val BlackBar = FuanColors.BlackBar
+        val BlackPopup = FuanColors.BlackPopup
 
-        private val DarkInk = Color(0xFF1C1C1C)
-        private val LightInk = Color(0xFFF2F2F3)
+        private val DarkInk = FuanColors.DarkInk
+        private val LightInk = FuanColors.LightInk
         private val MicDarkFill = Color(0xFF0E0E0E).withVibrant(Vibrant.None)
-        private val MicLightFill = Color(0xFFF2F2F3).withVibrant(Vibrant.None)
+        private val MicLightFill = FuanColors.LightInk.withVibrant(Vibrant.None)
 
         @Composable
         fun of(theme: NoteTheme): WindowChromePalette {
@@ -176,7 +177,7 @@ data class WindowChromePalette(
                     tertiary = c.labelTertiary,
                     disabled = c.labelQuaternary,
                     divider = c.dividerLine,
-                    accentLink = Color(0xFF245DA6),
+                    accentLink = FuanColors.LinkLight,
                     selectedRow = c.fillSecondary,
                     activePillFill = c.fillSecondary,
                     activePillContent = c.labelPrimary,
@@ -223,7 +224,7 @@ data class WindowChromePalette(
                 tertiary = LightInk.copy(alpha = 0.56f),
                 disabled = LightInk.copy(alpha = 0.34f),
                 divider = Color.White.copy(alpha = 0.11f),
-                accentLink = Color(0xFF9BC7FF),
+                accentLink = FuanColors.LinkDark,
                 selectedRow = Color.White.copy(alpha = 0.13f),
                 activePillFill = Color.White.copy(alpha = 0.18f),
                 activePillContent = Color.White,

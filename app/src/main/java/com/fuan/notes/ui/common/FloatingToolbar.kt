@@ -63,12 +63,16 @@ internal object FloatingToolbarTokens {
 
 /** 透明底栏 Augment：整窗水平居中、骑跨窗口下缘（y = 0 dp）、前浮 16 dp。 */
 @Composable
-internal fun FloatingToolbarAugment(content: @Composable () -> Unit) {
+internal fun FloatingToolbarAugment(
+    focusable: Boolean = false,
+    content: @Composable () -> Unit,
+) {
     Augment(
         anchor = NormalizedPoint3D.BottomFront,
         alignment = AugmentContentAlignment.Center,
         offset = DpOffset3D(0.dp, FloatingToolbarTokens.BottomOffset, FloatingToolbarTokens.ForwardOffset),
         enableMaterialBackground = false,
+        focusable = focusable,
         cornerRadius = 0.dp,
         content = content,
     )

@@ -6,6 +6,7 @@ import android.content.ContextWrapper
 import android.util.Log
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -23,7 +24,14 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
@@ -36,10 +44,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import com.fuan.notes.app.DebugProps
 import com.fuan.notes.app.Fuan
 import com.fuan.notes.data.NoteDocument
 import com.fuan.notes.data.SoundPrefs
 import com.fuan.notes.data.VaultRepository
+import com.fuan.notes.ui.common.SpatialBackHandler
+import com.fuan.notes.ui.common.findActivity
 import com.pico.spatial.core.math.Vector3
 import com.pico.spatial.sense.base.AnchorUpdate
 import com.pico.spatial.sense.mesh.MeshAnchor
@@ -56,8 +67,10 @@ import com.pico.spatial.ui.foundation.gesture.detectSpatialDragGesture
 import com.pico.spatial.ui.foundation.gesture.detectSpatialTapGesture
 import com.pico.spatial.ui.foundation.hover.spatialHoverEffect
 import com.pico.spatial.ui.platform.containers.LocalSpatialNavigator
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -67,6 +80,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.lang.ref.WeakReference
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
@@ -130,10 +144,13 @@ private fun MatrixContent(repo: VaultRepository, path: String?, sessionId: Long)
     var stageCloseDispatched by remember(sessionId) { mutableStateOf(false) }
 
     val handTracker = remember { MatrixHandTracker() }
+    val handLossTracker = remember { MatrixHandLossTracker() }
     val gestures = remember { MatrixGestures() }
     val motion = remember { MatrixMotionClock() }
     val timeline = remember { MatrixTimeline() }
     var document by remember { mutableStateOf<NoteDocument?>(null) }
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { focusRequester.requestFocus() } }
 
     val teardownRuntime: () -> Unit = remember(sessionId) {
         {
@@ -198,6 +215,8 @@ private fun MatrixContent(repo: VaultRepository, path: String?, sessionId: Long)
     }
     val exit: () -> Unit = remember(sessionId) { { exitWithPan(0f, false) } }
 
+    SpatialBackHandler(enabled = !exiting) { exit() }
+
     val exitPanel = attachmentPanelComponent(size = panelSize(260.dp, 72.dp)) {
         if (showExitButton) MatrixExitButton(onClick = exit)
     }
@@ -218,6 +237,16 @@ private fun MatrixContent(repo: VaultRepository, path: String?, sessionId: Long)
     SpatialView(
         modifier = Modifier
             .fillMaxSize()
+            .focusRequester(focusRequester)
+            .focusable()
+            .onPreviewKeyEvent { e ->
+                if (e.type == KeyEventType.KeyDown && e.key == Key.Escape && !exiting) {
+                    exit()
+                    true
+                } else {
+                    false
+                }
+            }
             .pointerInput(scene) {
                 detectSpatialTapGesture(context, TargetEntity.any()) { tap ->
                     if (tap.targetEntity === scene.phoneHit || tap.targetEntity?.getName() == "MatrixPhoneHandset") {
@@ -279,13 +308,33 @@ private fun MatrixContent(repo: VaultRepository, path: String?, sessionId: Long)
 
         // 后台预加载手部 3D 空间音频资源，随后回主线程绑定至左右手音频实体
         launch {
-            val handAssets = withContext(Dispatchers.IO) { MatrixHandAudio.loadAssets() }
-            if (timeline.finished) handAssets.close() else scene.attachHandAudioAssets(handAssets)
+            val loadedRef = AtomicReference<MatrixHandAudioAssets?>(null)
+            try {
+                withContext(Dispatchers.IO) {
+                    val loaded = MatrixHandAudio.loadAssets()
+                    loadedRef.set(loaded)
+                    if (!isActive || timeline.finished) {
+                        loadedRef.getAndSet(null)?.close()
+                    }
+                }
+                val handAssets = loadedRef.getAndSet(null) ?: return@launch
+                if (timeline.finished) handAssets.close() else scene.attachHandAudioAssets(handAssets)
+            } catch (ce: CancellationException) {
+                val dangling = loadedRef.getAndSet(null)
+                if (dangling != null) {
+                    withContext(NonCancellable) { dangling.close() }
+                }
+                throw ce
+            }
         }
 
         // 解构当前笔记：织入全屋字符图集 + 构建高清记忆残响图集 + 注入近景主雨柱句序
         launch {
             val doc = path?.let { repo.open(it) }
+            if (timeline.finished) {
+                doc?.let(repo::release)
+                return@launch
+            }
             document = doc
             val source = doc?.text ?: "# ${path ?: "浮案"}\n\n<!-- 没有找到这篇笔记 -->"
             val started = System.currentTimeMillis()
@@ -294,6 +343,11 @@ private fun MatrixContent(repo: VaultRepository, path: String?, sessionId: Long)
                 val rBmp = MatrixRoomAtlas.bitmap(d.rainGlyphs)
                 val eAtlas = MatrixEchoAtlas.build(d)
                 Triple(d, rBmp, eAtlas)
+            }
+            if (timeline.finished) {
+                if (!roomBmp.isRecycled) roomBmp.recycle()
+                if (!echoAtlas.bitmap.isRecycled) echoAtlas.bitmap.recycle()
+                return@launch
             }
             scene.applyNoteContent(
                 digest = digest,
@@ -333,29 +387,24 @@ private fun MatrixContent(repo: VaultRepository, path: String?, sessionId: Long)
             }
         }
 
-        launch {
-            delay(MatrixTuning.HANDS_WAIT_MS)
-            if (!timeline.handsSeen) {
-                Log.i(MatrixLauncher.TAG, "没有手部数据，显示兜底退出按钮")
-                showExitButton = true
-                scene.exitButton.enabled = true
-            }
-        }
+        // 无手部数据 4 s 兜底由 VSync 循环的 handLossTracker 持续驱动（支持中途切换手柄恢复退出按钮）
 
-        launch {
-            val seconds = withContext(Dispatchers.IO) { MatrixDebug.prop("debug.fuan.matrix.exit") }.toFloatOrNull()
-            if (seconds != null && seconds > 0) {
-                delay((seconds * 1000).toLong())
-                Log.i(MatrixLauncher.TAG, "调试：定时退出")
-                exit()
+        if (DebugProps.isDebuggable(context)) {
+            launch {
+                val seconds = withContext(Dispatchers.IO) { MatrixDebug.prop(context, "debug.fuan.matrix.exit") }.toFloatOrNull()
+                if (seconds != null && seconds > 0) {
+                    delay((seconds * 1000).toLong())
+                    Log.i(MatrixLauncher.TAG, "调试：定时退出")
+                    exit()
+                }
             }
-        }
 
-        launch {
-            val flag = withContext(Dispatchers.IO) { MatrixDebug.prop("debug.fuan.matrix.handlog") }.trim().lowercase()
-            if (flag == "1" || flag == "true") {
-                timeline.handDebugLog = true
-                Log.i(MatrixLauncher.TAG, "调试：已开启手势特征日志（debug.fuan.matrix.handlog）")
+            launch {
+                val flag = withContext(Dispatchers.IO) { MatrixDebug.prop(context, "debug.fuan.matrix.handlog") }.trim().lowercase()
+                if (flag == "1" || flag == "true") {
+                    timeline.handDebugLog = true
+                    Log.i(MatrixLauncher.TAG, "调试：已开启手势特征日志（debug.fuan.matrix.handlog）")
+                }
             }
         }
     }
@@ -425,11 +474,15 @@ private fun MatrixContent(repo: VaultRepository, path: String?, sessionId: Long)
             val (leftSample, rightSample) = handTracker.extract(rawHands, now, scene)
             if (handTracker.sawAnyHand && !timeline.handsSeen) {
                 timeline.handsSeen = true
-                if (showExitButton) {
-                    showExitButton = false
-                    scene.exitButton.enabled = false
-                }
                 Log.i(MatrixLauncher.TAG, "收到手部追踪数据，启用 52 关节代码之手与掌心挡雨分流")
+            }
+            val shouldShowExit = !exiting && handLossTracker.update(now, handTracker.sawAnyHand)
+            if (shouldShowExit != showExitButton) {
+                showExitButton = shouldShowExit
+                scene.exitButton.enabled = shouldShowExit
+                if (shouldShowExit) {
+                    Log.i(MatrixLauncher.TAG, "无手部数据已持续 ${handLossTracker.lastLostElapsed}s，显示兜底退出按钮")
+                }
             }
 
             // 2. 防误触手势引擎更新（尼奥子弹时间 & 左手老式硬连线话筒退出状态机）
@@ -996,10 +1049,4 @@ internal object MatrixPermissions {
         Log.i(MatrixLauncher.TAG, "申请权限 $missing（${activity?.javaClass?.simpleName}）")
         activity?.requestPermissions(missing.toTypedArray(), 4404)
     }
-}
-
-private tailrec fun Context.findActivity(): Activity? = when (this) {
-    is Activity -> this
-    is ContextWrapper -> baseContext.findActivity()
-    else -> null
 }

@@ -27,12 +27,23 @@ class AiConnectionTester(
             }
             AiService.JUDGE -> send(AiRequests.judgeMinimal(config), AiService.JUDGE)
             AiService.VISION -> send(AiRequests.visionMinimal(config), AiService.VISION)
+            AiService.MODEL_3D -> testModel3d(config)
         }
     } catch (e: AiConfigError) {
         AiTestOutcome.Failure(e.reason.message)
     }
 
     private suspend fun send(request: AiRequest, service: AiService): AiTestOutcome = sendWithBody(request, service).first
+
+    private suspend fun testModel3d(config: AiConfig): AiTestOutcome {
+        val (outcome, body) = sendWithBody(AiRequests.model3dCheck(config), AiService.MODEL_3D)
+        if (!outcome.isSuccess || body.isNullOrBlank()) return outcome
+        val obj = AiJson.parseOrNull(body).obj ?: return outcome
+        val data = obj["data"].obj ?: obj
+        val bal = data["balance"].num?.toDouble() ?: return outcome
+        val text = if (bal % 1.0 == 0.0) bal.toLong().toString() else String.format(java.util.Locale.ROOT, "%.2f", bal)
+        return AiTestOutcome.Success("剩余 $text 点数")
+    }
 
     private suspend fun sendWithBody(request: AiRequest, service: AiService): Pair<AiTestOutcome, String?> = try {
         val r = Deadline.run(20.0) { http.send(request) }

@@ -8,6 +8,7 @@ import android.util.Log
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,6 +30,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,6 +45,15 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -59,8 +70,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import com.fuan.notes.app.DebugProps
 import com.fuan.notes.app.Fuan
+import com.fuan.notes.core.ai.AiDefaults
+import com.fuan.notes.core.ai.Model3dPreset
 import com.fuan.notes.core.canvas.CanvasColors
+import com.fuan.notes.ui.theme.FuanColors
 import com.fuan.notes.core.canvas.CanvasDrawTool
 import com.fuan.notes.core.canvas.CanvasNode
 import com.fuan.notes.core.canvas.CanvasTabletopKind
@@ -74,6 +89,7 @@ import com.fuan.notes.core.canvas.TabletopStrokeKind
 import com.fuan.notes.core.canvas.TabletopView
 import com.fuan.notes.core.canvas.tabletopElevation
 import com.fuan.notes.core.canvas.tabletopKind
+import com.fuan.notes.core.canvas.tabletopModel
 import com.fuan.notes.core.canvas.tabletopModelRenameInitial
 import com.fuan.notes.core.canvas.tabletopModelScale
 import com.fuan.notes.core.canvas.tabletopModelSource
@@ -87,6 +103,9 @@ import com.fuan.notes.core.vault.VaultPaths
 import com.fuan.notes.data.CanvasDocument
 import com.fuan.notes.data.CanvasDrawPrefs
 import com.fuan.notes.data.VaultRepository
+import com.fuan.notes.data.ai.AiServices
+import com.fuan.notes.data.ai.Model3dGenerationManager
+import com.fuan.notes.data.ai.Model3dJobProgress
 import com.fuan.notes.ui.canvas.CanvasDrawingToolbar
 import com.fuan.notes.ui.canvas.CanvasPalette
 import com.fuan.notes.ui.canvas.PickerWindow
@@ -94,6 +113,7 @@ import com.fuan.notes.ui.common.FuanIcons
 import com.fuan.notes.ui.common.DialogButtonRow
 import com.fuan.notes.ui.common.FloatingToolbarIsland
 import com.fuan.notes.ui.common.FloatingToolbarTokens
+import com.fuan.notes.ui.common.SpatialBackHandler
 import com.fuan.notes.ui.matrix.MatrixWindowHook
 import com.fuan.notes.ui.note.AppearanceThemeSegments
 import com.fuan.notes.ui.note.PopoverAbove
@@ -112,6 +132,8 @@ import com.pico.spatial.ui.design.IconButton
 import com.pico.spatial.ui.design.IconButtonDefaults
 import com.pico.spatial.ui.design.LocalDisableAlpha
 import com.pico.spatial.ui.design.PicoTheme
+import com.pico.spatial.ui.design.SegmentControl
+import com.pico.spatial.ui.design.SegmentItem
 import com.pico.spatial.ui.design.Switch
 import com.pico.spatial.ui.design.Text
 import com.pico.spatial.ui.design.TextField
@@ -323,6 +345,8 @@ private fun TabletopVolumeContent(
     val lengthConverter = LocalPhysicalLengthConverter.current
     val snack = LocalSnackbarHostState.current
     val scope = rememberCoroutineScope()
+    remember { AiServices.init(context) }
+    val model3dJobs by Model3dGenerationManager.jobs.collectAsState()
 
     val state = remember(repo, document) {
         TabletopState(
@@ -340,6 +364,17 @@ private fun TabletopVolumeContent(
         { msg ->
             scope.launch { snack.show(msg) }
         }
+    }
+
+    LaunchedEffect(repo, state.path) {
+        AiServices.init(context)
+        Model3dGenerationManager.resumePendingForCanvas(
+            repo = repo,
+            canvasPath = state.path,
+            doc = state.doc,
+            config = AiServices.config,
+            onNotice = notify,
+        )
     }
 
     val gestureHandler = remember(state, scene, context, density, lengthConverter) {
@@ -394,8 +429,15 @@ private fun TabletopVolumeContent(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     val containerFocused by LocalSpatialContainerStateManager.current.isFocused
+    val keyboardInput = remember(state) { TabletopKeyboardInput() }
+    val rootFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { rootFocus.requestFocus() } }
     LaunchedEffect(containerFocused, repo) {
-        if (!containerFocused) repo.flushAll()
+        if (!containerFocused) {
+            keyboardInput.clearModifiers()
+            gestureHandler.modifierMultiSelect = false
+            repo.flushAll()
+        }
     }
 
     // 全空间 Stage（星图 / 相机取景场）打开时自动收起本沙盘窗口，退出后还原
@@ -443,6 +485,7 @@ private fun TabletopVolumeContent(
             openPanel = null
             state.cancelEditNode()
             state.toolMode = mode
+            state.drawPanMode = false
             state.draftStroke = null
             multiSelectMode = false
             state.clearSelection()
@@ -451,11 +494,13 @@ private fun TabletopVolumeContent(
     }
     val exitDrawMode: () -> Unit = {
         state.toolMode = CanvasDrawTool.SELECT
+        state.drawPanMode = false
         state.draftStroke = null
     }
     val ensureSelectMode: () -> Unit = {
         if (state.toolMode != CanvasDrawTool.SELECT) {
             state.toolMode = CanvasDrawTool.SELECT
+            state.drawPanMode = false
             state.draftStroke = null
         }
     }
@@ -506,11 +551,12 @@ private fun TabletopVolumeContent(
 
     // 读取调试属性（debug.fuan.tabletop.tilt / debug.fuan.tabletop.bounds / debug.fuan.tabletop.steps）
     LaunchedEffect(state, scene) {
+        if (!DebugProps.isDebuggable(context)) return@LaunchedEffect
         val (tiltProp, boundsProp, stepsProp) = withContext(Dispatchers.IO) {
             Triple(
-                readSystemProp("debug.fuan.tabletop.tilt"),
-                readSystemProp("debug.fuan.tabletop.bounds"),
-                readSystemProp("debug.fuan.tabletop.steps"),
+                DebugProps.get(context, "debug.fuan.tabletop.tilt"),
+                DebugProps.get(context, "debug.fuan.tabletop.bounds"),
+                DebugProps.get(context, "debug.fuan.tabletop.steps"),
             )
         }
         if (boundsProp == "1" || boundsProp.equals("true", ignoreCase = true)) {
@@ -566,8 +612,84 @@ private fun TabletopVolumeContent(
         }
     }
 
+    val hasBlockingSheet = showAiPlaceholderDialog || renamingModelId != null || scalingModelIds.isNotEmpty()
+    val hasDismissibleLayer = state.editingNodeId != null ||
+        hasBlockingSheet ||
+        openPanel != null ||
+        state.toolMode.isDrawing ||
+        multiSelectMode ||
+        state.selectedNodeIds.isNotEmpty()
+
+    val dismissTopLayer: () -> Boolean = {
+        when {
+            state.editingNodeId != null -> {
+                state.cancelEditNode()
+                runCatching { rootFocus.requestFocus() }
+                true
+            }
+            showAiPlaceholderDialog -> {
+                showAiPlaceholderDialog = false
+                runCatching { rootFocus.requestFocus() }
+                true
+            }
+            renamingModelId != null -> {
+                renamingModelId = null
+                runCatching { rootFocus.requestFocus() }
+                true
+            }
+            scalingModelIds.isNotEmpty() -> {
+                scalingModelIds = emptyList()
+                scaleInputError = null
+                runCatching { rootFocus.requestFocus() }
+                true
+            }
+            openPanel != null -> {
+                openPanel = null
+                true
+            }
+            state.toolMode.isDrawing -> {
+                exitDrawMode()
+                true
+            }
+            multiSelectMode -> {
+                multiSelectMode = false
+                true
+            }
+            state.selectedNodeIds.isNotEmpty() -> {
+                state.clearSelection()
+                true
+            }
+            else -> false
+        }
+    }
+
+    SpatialBackHandler(enabled = hasDismissibleLayer) {
+        dismissTopLayer()
+    }
+
     // —— 主空间视口（3D 沙盘内容） ——
-    Box(Modifier.fillMaxSize()) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .focusRequester(rootFocus)
+            .focusable()
+            .onPreviewKeyEvent { e ->
+                val handled = keyboardInput.handleKey(
+                    state = state,
+                    key = e.key,
+                    type = e.type,
+                    repeatCount = e.nativeKeyEvent.repeatCount,
+                    ctrlOrMeta = e.isCtrlPressed || e.isMetaPressed,
+                    shift = e.isShiftPressed,
+                    alt = e.isAltPressed,
+                    hasBlockingDialog = hasBlockingSheet,
+                    onSelectDrawTool = enterDrawMode,
+                    onDismissLayer = dismissTopLayer,
+                )
+                gestureHandler.modifierMultiSelect = keyboardInput.isModifierHeld
+                handled
+            },
+    ) {
         TabletopSpatialViewport(
             state = state,
             scene = scene,
@@ -577,6 +699,7 @@ private fun TabletopVolumeContent(
             barPalette = barPalette,
             multiSelectMode = multiSelectMode,
             selectionAdjustExpanded = selectionAdjustExpanded,
+            model3dJobs = model3dJobs,
             onToggleSelectionAdjust = { selectionAdjustExpanded = !selectionAdjustExpanded },
             onOpenNote = onOpenNote,
             onOpenPhoto = onOpenPhoto,
@@ -588,6 +711,16 @@ private fun TabletopVolumeContent(
                 scalingModelIds = ids
                 scaleInputDraft = currentPercent.toString()
                 scaleInputError = null
+            },
+            onRetryAiModel = { node ->
+                AiServices.init(context)
+                Model3dGenerationManager.retryGeneration(
+                    repo = repo,
+                    canvasPath = state.path,
+                    node = node,
+                    config = AiServices.config,
+                    onNotice = notify,
+                )
             },
             onGroupCreated = {
                 multiSelectMode = false
@@ -663,6 +796,8 @@ private fun TabletopVolumeContent(
                     hasStrokes = state.doc.tabletopStrokes.isNotEmpty(),
                     canUndo = state.canUndo,
                     canRedo = state.canRedo,
+                    panMode = state.drawPanMode,
+                    onTogglePanMode = { state.drawPanMode = !state.drawPanMode },
                     onSelectTool = enterDrawMode,
                     onSelectColor = { CanvasDrawPrefs.setColor(context, it) },
                     onSelectWidth = { CanvasDrawPrefs.setWidth(context, it) },
@@ -709,46 +844,136 @@ private fun TabletopVolumeContent(
         }
     }
 
-    // —— AI 生成 3D 模型占位弹窗（PICO Sheet） ——
+    // —— AI 生成 3D 模型弹窗（PICO Sheet，始终走用户自备 Tripo API） ——
     if (showAiPlaceholderDialog) {
+        AiServices.init(context)
+        val aiCfg = AiServices.config
+        var selectedPreset by remember(showAiPlaceholderDialog, aiCfg.model3dPreset) {
+            mutableStateOf(aiCfg.model3dPreset)
+        }
+        val isModel3dReady = aiCfg.isModel3dReady
+        val canSubmit = !state.aiLocked && aiPromptDraft.trim().isNotEmpty() && isModel3dReady
+
         Sheet(
             onDismissRequest = { showAiPlaceholderDialog = false },
             title = { Text("AI 生成 3D 模型") },
         ) {
             Column(
-                Modifier.width(420.dp).padding(vertical = 8.dp),
+                Modifier.width(440.dp).padding(vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Text(
-                    "真实云端 3D 生成服务将通过 TabletopModelGeneratorPort 接入；当前可先在沙盘中心生成占位模型并保留提示词。",
-                    style = PicoTheme.typography.bodySmall,
-                    color = PicoTheme.colorScheme.labelSecondary,
-                )
+                if (isModel3dReady) {
+                    Text(
+                        "当前通道：Tripo 自定义 API（${aiCfg.model3dRegion.label}），生成期间可继续编辑沙盘。",
+                        style = PicoTheme.typography.bodySmall,
+                        color = PicoTheme.colorScheme.labelSecondary,
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            "生成档位",
+                            style = PicoTheme.typography.labelMedium,
+                            color = PicoTheme.colorScheme.labelSecondary,
+                        )
+                        SegmentControl(modifier = Modifier.fillMaxWidth()) {
+                            Model3dPreset.entries.forEach { preset ->
+                                SegmentItem(
+                                    selected = selectedPreset == preset,
+                                    onClick = { selectedPreset = preset },
+                                    modifier = Modifier.weight(1f).semantics { contentDescription = "3D 生成档位：${preset.label}" },
+                                    title = { Text(preset.label) },
+                                )
+                            }
+                        }
+                        Text(
+                            "${selectedPreset.hint} · 输出约 3000 面自包含 .glb",
+                            style = PicoTheme.typography.bodySmall,
+                            color = PicoTheme.colorScheme.labelTertiary,
+                        )
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            if (aiCfg.isCloud) {
+                                AiDefaults.MODEL3D_CLOUD_UNAVAILABLE_NOTICE
+                            } else {
+                                "尚未配置个人 Tripo API Key，配置后即可在沙盘中直接生成低模 .glb。"
+                            },
+                            style = PicoTheme.typography.bodySmall,
+                            color = PicoTheme.colorScheme.labelSecondary,
+                        )
+                        Text(
+                            "请前往主窗口「设置 → AI 服务」配置 Tripo API。",
+                            style = PicoTheme.typography.bodySmall,
+                            color = PicoTheme.colorScheme.labelTertiary,
+                        )
+                    }
+                }
+                val submitAiPlaceholder: () -> Unit = {
+                    val prompt = aiPromptDraft.trim()
+                    val presetOverride = selectedPreset
+                    val endpoint = aiCfg.effectiveModel3dEndpoint(presetOverride)
+                    if (prompt.isNotEmpty() && endpoint != null) {
+                        showAiPlaceholderDialog = false
+                        multiSelectMode = false
+                        val addedId = state.addAiPlaceholder(
+                            prompt = prompt,
+                            status = TabletopModelSpec.STATUS_GENERATING,
+                            channel = endpoint.channelId,
+                            preset = endpoint.preset.raw,
+                        )
+                        if (addedId != null) {
+                            Model3dGenerationManager.startGeneration(
+                                repo = repo,
+                                canvasPath = state.path,
+                                nodeId = addedId,
+                                prompt = prompt,
+                                config = aiCfg,
+                                presetOverride = presetOverride,
+                                onNotice = notify,
+                            )
+                            notify("已提交「$prompt」3D 生成任务，可继续编辑沙盘")
+                        } else {
+                            notify("画布 AI 正在运行，暂时无法添加模型")
+                        }
+                    }
+                    runCatching { rootFocus.requestFocus() }
+                }
                 TextField(
                     value = aiPromptDraft,
                     onValueChange = { aiPromptDraft = it },
+                    enabled = isModel3dReady,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .onPreviewKeyEvent { e ->
+                            if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                            when (e.key) {
+                                Key.Escape -> {
+                                    showAiPlaceholderDialog = false
+                                    runCatching { rootFocus.requestFocus() }
+                                    true
+                                }
+                                Key.Enter, Key.NumPadEnter -> if (canSubmit && !e.isShiftPressed) {
+                                    submitAiPlaceholder()
+                                    true
+                                } else false
+                                else -> false
+                            }
+                        }
                         .semantics { contentDescription = "提示词" },
-                    placeholder = { Text("输入 3D 模型提示词（例如：未来感灯塔）") },
+                    placeholder = {
+                        Text(
+                            if (isModel3dReady) "输入 3D 模型提示词（例如：未来感灯塔）"
+                            else "配置 Tripo API 后即可输入提示词",
+                        )
+                    },
                     singleLine = true,
                 )
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     Button(
-                        onClick = {
-                            val prompt = aiPromptDraft.trim().ifEmpty { "AI 3D 模型" }
-                            showAiPlaceholderDialog = false
-                            multiSelectMode = false
-                            val addedId = state.addAiPlaceholder(prompt)
-                            if (addedId != null) {
-                                notify("已生成「$prompt」AI 占位模型（扩展端口：TabletopModelGeneratorPort）")
-                            } else {
-                                notify("画布 AI 正在运行，暂时无法添加模型")
-                            }
-                        },
-                        enabled = !state.aiLocked,
-                        modifier = Modifier.semantics { contentDescription = "生成占位模型" },
-                    ) { Text("生成占位模型") }
+                        onClick = submitAiPlaceholder,
+                        enabled = canSubmit,
+                        modifier = Modifier.semantics { contentDescription = "开始生成" },
+                    ) { Text("开始生成") }
                 }
             }
         }
@@ -776,12 +1001,33 @@ private fun TabletopVolumeContent(
                         color = PicoTheme.colorScheme.labelSecondary,
                     )
                 }
+                val submitRename = {
+                    state.renameModel(activeRenameId, renameModelDraft)
+                    renamingModelId = null
+                    runCatching { rootFocus.requestFocus() }
+                    Unit
+                }
                 TextField(
                     value = renameModelDraft,
                     onValueChange = { renameModelDraft = it },
                     modifier = Modifier
                         .fillMaxWidth()
                         .focusRequester(focus)
+                        .onPreviewKeyEvent { e ->
+                            if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                            when (e.key) {
+                                Key.Escape -> {
+                                    renamingModelId = null
+                                    runCatching { rootFocus.requestFocus() }
+                                    true
+                                }
+                                Key.Enter, Key.NumPadEnter -> if (!state.aiLocked && !e.isShiftPressed) {
+                                    submitRename()
+                                    true
+                                } else false
+                                else -> false
+                            }
+                        }
                         .semantics { contentDescription = "模型名称" },
                     placeholder = {
                         Text(if (isFileModel) "输入显示名称（留空隐藏标牌）" else "输入模型名称")
@@ -790,10 +1036,7 @@ private fun TabletopVolumeContent(
                 )
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     Button(
-                        onClick = {
-                            state.renameModel(activeRenameId, renameModelDraft)
-                            renamingModelId = null
-                        },
+                        onClick = submitRename,
                         enabled = !state.aiLocked,
                         modifier = Modifier.semantics { contentDescription = "确定" },
                     ) { Text("确定") }
@@ -826,6 +1069,18 @@ private fun TabletopVolumeContent(
                     style = PicoTheme.typography.bodySmall,
                     color = PicoTheme.colorScheme.labelSecondary,
                 )
+                val submitScale = {
+                    val parsed = TabletopModelSpec.parseScalePercentInput(scaleInputDraft)
+                    if (parsed == null) {
+                        scaleInputError = "请输入 25–300 之间的数字"
+                    } else {
+                        state.setSelectedModelsScale(parsed)
+                        scalingModelIds = emptyList()
+                        scaleInputError = null
+                        runCatching { rootFocus.requestFocus() }
+                    }
+                    Unit
+                }
                 TextField(
                     value = scaleInputDraft,
                     onValueChange = {
@@ -835,6 +1090,22 @@ private fun TabletopVolumeContent(
                     modifier = Modifier
                         .fillMaxWidth()
                         .focusRequester(focus)
+                        .onPreviewKeyEvent { e ->
+                            if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                            when (e.key) {
+                                Key.Escape -> {
+                                    scalingModelIds = emptyList()
+                                    scaleInputError = null
+                                    runCatching { rootFocus.requestFocus() }
+                                    true
+                                }
+                                Key.Enter, Key.NumPadEnter -> if (!state.aiLocked && !e.isShiftPressed) {
+                                    submitScale()
+                                    true
+                                } else false
+                                else -> false
+                            }
+                        }
                         .semantics { contentDescription = "缩放百分比" },
                     placeholder = { Text("例如 100") },
                     singleLine = true,
@@ -848,16 +1119,7 @@ private fun TabletopVolumeContent(
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     Button(
-                        onClick = {
-                            val parsed = TabletopModelSpec.parseScalePercentInput(scaleInputDraft)
-                            if (parsed == null) {
-                                scaleInputError = "请输入 25–300 之间的数字"
-                            } else {
-                                state.setSelectedModelsScale(parsed)
-                                scalingModelIds = emptyList()
-                                scaleInputError = null
-                            }
-                        },
+                        onClick = submitScale,
                         enabled = !state.aiLocked,
                         modifier = Modifier.semantics { contentDescription = "确定" },
                     ) { Text("确定") }
@@ -881,11 +1143,13 @@ private fun TabletopSpatialViewport(
     barPalette: WindowChromePalette,
     multiSelectMode: Boolean,
     selectionAdjustExpanded: Boolean,
+    model3dJobs: Map<String, Model3dJobProgress>,
     onToggleSelectionAdjust: () -> Unit,
     onOpenNote: (String) -> Unit,
     onOpenPhoto: (String) -> Unit,
     onRequestRenameModel: (CanvasNode) -> Unit,
     onRequestScaleInput: (List<String>, Int) -> Unit,
+    onRetryAiModel: (CanvasNode) -> Unit,
     onGroupCreated: () -> Unit,
     notify: (String) -> Unit,
 ) {
@@ -944,6 +1208,7 @@ private fun TabletopSpatialViewport(
                     onOpenPhoto = onOpenPhoto,
                     onRequestRenameModel = onRequestRenameModel,
                     onRequestScaleInput = onRequestScaleInput,
+                    onRetryAiModel = onRetryAiModel,
                     onGroupCreated = onGroupCreated,
                     notify = notify,
                 )
@@ -955,7 +1220,7 @@ private fun TabletopSpatialViewport(
                 attachments.entity(PANEL_1_ID),
             )
             scene.attach(content, slots, dpToMeters = metersPerDp)
-            scene.sync(state, selectionAdjustExpanded = selectionAdjustExpanded)
+            scene.sync(state, selectionAdjustExpanded = selectionAdjustExpanded, model3dProgress = model3dJobs)
         },
         update = { _, _ ->
             // 读取全部会影响三维场景的状态，保证任意状态更新时增量同步 ECS 树
@@ -973,7 +1238,7 @@ private fun TabletopSpatialViewport(
             state.activeHandle
             state.rasterRevision
             state.modelLoadErrors
-            scene.sync(state, selectionAdjustExpanded = selectionAdjustExpanded)
+            scene.sync(state, selectionAdjustExpanded = selectionAdjustExpanded, model3dProgress = model3dJobs)
         },
     )
 }
@@ -1004,10 +1269,10 @@ private fun TabletopInlineEditorAttachment(
     } else if (palette.popupSurface != null) {
         palette.popupSurface
     } else {
-        Color(0xF022242A)
+        FuanColors.DarkFloatingSurface.copy(alpha = 0.94f)
     }
-    val textColor = if (isSticky) CanvasPalette.stickyInk else Color(0xFFF5F6F8)
-    val labelColor = if (isSticky) CanvasPalette.stickyInk.copy(alpha = 0.65f) else Color(0xFFB8BCC6)
+    val textColor = if (isSticky) CanvasPalette.stickyInk else FuanColors.LightInk
+    val labelColor = if (isSticky) CanvasPalette.stickyInk.copy(alpha = 0.65f) else FuanColors.LightInk.copy(alpha = 0.72f)
 
     CompositionLocalProvider(LocalDisableAlpha provides 1f) {
         Column(
@@ -1054,6 +1319,21 @@ private fun TabletopInlineEditorAttachment(
                     modifier = Modifier
                         .fillMaxWidth()
                         .focusRequester(focus)
+                        .onPreviewKeyEvent { e ->
+                            if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                            when {
+                                e.key == Key.Escape -> {
+                                    state.cancelEditNode()
+                                    true
+                                }
+                                (e.key == Key.Enter || e.key == Key.NumPadEnter) &&
+                                    (e.isCtrlPressed || e.isMetaPressed) && !state.aiLocked -> {
+                                    state.commitEditNode(editId, state.editingDraftText)
+                                    true
+                                }
+                                else -> false
+                            }
+                        }
                         .semantics { contentDescription = "沙盘文本编辑框" },
                 )
             }
@@ -1101,6 +1381,7 @@ private fun TabletopSelectionAttachment(
     onOpenPhoto: (String) -> Unit,
     onRequestRenameModel: (CanvasNode) -> Unit,
     onRequestScaleInput: (List<String>, Int) -> Unit,
+    onRetryAiModel: (CanvasNode) -> Unit,
     onGroupCreated: () -> Unit,
     notify: (String) -> Unit,
 ) {
@@ -1374,6 +1655,19 @@ private fun TabletopSelectionAttachment(
                             hasPreviousGroup = true
                         }
                         CanvasTabletopKind.MODEL -> {
+                            val isFailedAi = primary.tabletopModelSource == TabletopModelSpec.SOURCE_AI_PLACEHOLDER &&
+                                primary.tabletopModel?.status == TabletopModelSpec.STATUS_FAILED
+                            if (isFailedAi) {
+                                if (hasPreviousGroup) CapsuleDivider(palette)
+                                CapsulePillButton(
+                                    icon = FuanIcons.Sync,
+                                    label = "重试",
+                                    description = "重试生成",
+                                    palette = palette,
+                                    enabled = editable,
+                                ) { onRetryAiModel(primary) }
+                                hasPreviousGroup = true
+                            }
                             if (!hasModelError) {
                                 if (hasPreviousGroup) CapsuleDivider(palette)
                                 CapsulePillButton(
@@ -1768,7 +2062,7 @@ private fun TabletopModelPanel(
 
     ToolbarPopoverFrame(
         title = "模型与棋子",
-        subtitle = "预设几何棋子、导入 .glb/.usdz 或 AI 占位",
+        subtitle = "预设几何棋子、导入 .glb/.usdz 或 AI 生成 3D 模型",
         width = 420.dp,
         palette = palette,
         onDismiss = onDismiss,
@@ -2123,11 +2417,6 @@ private suspend fun copyModelUriToVault(
 }
 
 // —— 调试与模拟器自动化指令（debug.fuan.tabletop.tilt / debug.fuan.tabletop.steps） ——
-
-private fun readSystemProp(key: String): String = runCatching {
-    val p = Runtime.getRuntime().exec(arrayOf("getprop", key))
-    p.inputStream.bufferedReader().readText().trim().also { p.waitFor() }
-}.getOrDefault("")
 
 private suspend fun runTabletopDebugSteps(
     spec: String,

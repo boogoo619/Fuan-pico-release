@@ -8,6 +8,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.util.Log
+import com.fuan.notes.app.DebugProps
 import com.fuan.notes.core.stereo.ConvergencePreset
 import com.fuan.notes.core.stereo.HeadLevelMath
 import com.fuan.notes.core.stereo.StereoCaptureMode
@@ -116,20 +117,24 @@ class StereoCaptureEngine(private val appContext: Context) {
             while (!inst.ready) delay(100L)
             true
         } == true
-        check(ready) { "SpatialML 服务连接超时（模拟器请开启 debug.fuan.camera.mock）" }
+        if (!ready) {
+            Log.w(TAG, "SpatialML 服务连接超时（10s 内未就绪）")
+            error("立体相机初始化超时，请稍后重试")
+        }
 
-        val session = checkNotNull(
-            inst.createSession(
-                SpatialMLSession.InitInfo(
-                    imageWidth = CAPTURE_WIDTH,
-                    imageHeight = CAPTURE_HEIGHT,
-                    containerWidth = 0,
-                    containerHeight = 0,
-                    containerDepth = 0,
-                    containerType = SpatialMLSession.ContainerType.DISABLED,
-                )
+        val session = inst.createSession(
+            SpatialMLSession.InitInfo(
+                imageWidth = CAPTURE_WIDTH,
+                imageHeight = CAPTURE_HEIGHT,
+                containerWidth = 0,
+                containerHeight = 0,
+                containerDepth = 0,
+                containerType = SpatialMLSession.ContainerType.DISABLED,
             )
-        ) { "SpatialML createSession 返回空，请检查相机服务状态" }
+        ) ?: run {
+            Log.e(TAG, "SpatialML createSession 返回空，相机服务不可用")
+            error("无法启动立体相机，请检查相机权限后重试")
+        }
 
         val dims = intArrayOf(CAPTURE_HEIGHT, CAPTURE_WIDTH)
         val leftGlobal = session.newGlobalTensor(
@@ -200,7 +205,9 @@ class StereoCaptureEngine(private val appContext: Context) {
 
     /** 预热会话并读取相机视场角 `(hFovDeg, vFovDeg)`；Mock 开启或首帧内参全 0 时以 `76.35f to 76.35f` 兜底。 */
     suspend fun warmUpAndReadIntrinsics(): Pair<Float, Float> {
-        if (isMockCaptureEnabled()) return DEFAULT_HFOV_DEG to DEFAULT_VFOV_DEG
+        if (DebugProps.isDebuggable(appContext) && withContext(Dispatchers.IO) { isMockCaptureEnabled(appContext) }) {
+            return DEFAULT_HFOV_DEG to DEFAULT_VFOV_DEG
+        }
         return withContext(Dispatchers.IO) {
             mutex.withLock {
                 val bundle = ensureBundle()
@@ -224,7 +231,7 @@ class StereoCaptureEngine(private val appContext: Context) {
         rollDeg: Float,
         pitchDeg: Float,
     ): StagedStereoShot {
-        if (isMockCaptureEnabled()) {
+        if (DebugProps.isDebuggable(appContext) && withContext(Dispatchers.IO) { isMockCaptureEnabled(appContext) }) {
             return withContext(Dispatchers.Default) {
                 generateMockStereoShot(mode, rollDeg, pitchDeg)
             }
@@ -235,7 +242,10 @@ class StereoCaptureEngine(private val appContext: Context) {
                 bundle.lastTask = bundle.pipeline.submit(bundle.bindings, null, bundle.lastTask)
 
                 val ts = waitForFreshTimestamp(bundle, timeoutMs = 2_200L)
-                    ?: error("未在超时内获取到新的相机曝光帧，请确认已在 PICO 真机并授予相机权限")
+                    ?: run {
+                        Log.w(TAG, "双目采集超时：2200ms 内未获取到新的相机曝光帧")
+                        error("未能获取相机画面，请检查相机权限后重试")
+                    }
                 lastTimestampKey = ts.key
 
                 val expectedBytes = CAPTURE_WIDTH * CAPTURE_HEIGHT * 4
@@ -578,8 +588,9 @@ class StereoCaptureEngine(private val appContext: Context) {
         tensor.readbackContentSuspend().use { content ->
             val buf = content.buffer.duplicate()
             buf.rewind()
-            require(buf.remaining() >= expectedBytes) {
-                "RGBA 张量字节不足：期望 $expectedBytes，实际 ${buf.remaining()}"
+            if (buf.remaining() < expectedBytes) {
+                Log.e(TAG, "RGBA 张量字节不足：期望 $expectedBytes，实际 ${buf.remaining()}")
+                error("相机画面读取异常，请稍后重试")
             }
             val bytes = ByteArray(expectedBytes)
             buf.get(bytes)
@@ -625,11 +636,8 @@ class StereoCaptureEngine(private val appContext: Context) {
         private const val JPEG_QUALITY = 92
         private const val THUMBNAIL_MAX_SIDE = 240
 
-        fun isMockCaptureEnabled(): Boolean {
-            val raw = runCatching {
-                val p = Runtime.getRuntime().exec(arrayOf("getprop", "debug.fuan.camera.mock"))
-                p.inputStream.bufferedReader().readText().trim().also { p.waitFor() }
-            }.getOrDefault("")
+        fun isMockCaptureEnabled(context: Context): Boolean {
+            val raw = DebugProps.get(context, "debug.fuan.camera.mock")
             return raw.isNotEmpty() && raw != "0" && !raw.equals("false", ignoreCase = true)
         }
     }

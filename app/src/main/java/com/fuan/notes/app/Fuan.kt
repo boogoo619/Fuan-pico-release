@@ -264,6 +264,14 @@ object Fuan {
         }
     }
 
+    /** 校验并测试当前对象存储草稿的连通性（不修改已保存配置），返回成功提示；失败时抛出 [com.fuan.notes.core.sync.SyncException]。 */
+    suspend fun testOssConnection(draft: OssConfig): String {
+        requireIdle()
+        val value = draft.validated()
+        withContext(Dispatchers.IO) { OssClient(value).testConnection() }
+        return "成功：已连通 ${value.label}"
+    }
+
     /** 断开当前仓库的 OSS：删掉凭据，本地文件与同步记录都保留，之后可继续离线编辑。 */
     suspend fun disconnectOss() = withVaultOperation {
         val id = vaults!!.currentId
@@ -277,14 +285,16 @@ object Fuan {
     /**
      * 手动同步当前仓库。先保存所有窗口的编辑；同步中改写的文件会推给已打开的笔记 / 画布，
      * 结束后重建索引。不抛异常：失败也返回 [SyncOutcome]（[SyncOutcome.failed] 为真）。
+     * 在应用级 [scope] 中执行，即使调用方（例如可收起的侧栏 Subwindow）在同步途中销毁，
+     * 同步仍会安全完成并更新状态。
      */
-    suspend fun sync(): SyncOutcome {
+    suspend fun sync(): SyncOutcome = scope.async {
         val repo = repository
         val id = vaults?.currentId
-        if (repo == null || id == null) return SyncOutcome.failure("仓库尚未加载。")
-        val config = ossConfigs[id] ?: return SyncOutcome.failure("当前仓库尚未连接阿里云 OSS。")
-        if (syncing) return SyncOutcome.failure("请等待当前同步完成。")
-        if (vaultBusy) return SyncOutcome.failure("请等待当前仓库操作完成。")
+        if (repo == null || id == null) return@async SyncOutcome.failure("仓库尚未加载。")
+        val config = ossConfigs[id] ?: return@async SyncOutcome.failure("当前仓库尚未配置对象存储同步。")
+        if (syncing) return@async SyncOutcome.failure("请等待当前同步完成。")
+        if (vaultBusy) return@async SyncOutcome.failure("请等待当前仓库操作完成。")
         syncing = true
         syncStatus[id] = SyncMessages.RUNNING
         try {
@@ -296,7 +306,7 @@ object Fuan {
             )
             val outcome = SyncOutcome.success(withContext(Dispatchers.IO) { engine.run() })
             syncStatus[id] = outcome.detail
-            return outcome
+            outcome
         } catch (e: CancellationException) {
             syncStatus[id] = SyncMessages.failure("已取消")
             throw e
@@ -304,12 +314,20 @@ object Fuan {
             Log.w("Fuan", "同步失败", e)
             val outcome = SyncOutcome.failure(e.message)
             syncStatus[id] = outcome.detail
-            return outcome
+            outcome
         } finally {
             withContext(NonCancellable) {
                 runCatching { repo.refreshAfterSync() }.onFailure { Log.e("Fuan", "同步后重建索引失败", it) }
             }
             syncing = false
+        }
+    }.await()
+
+    /** 在应用级作用域发起同步，收起侧栏不会中断同步或丢失完成通知。 */
+    fun launchSync(onComplete: (SyncOutcome) -> Unit = {}) {
+        scope.launch {
+            val outcome = sync()
+            onComplete(outcome)
         }
     }
 

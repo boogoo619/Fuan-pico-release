@@ -60,6 +60,9 @@ class StarFieldInput(private val controller: StarFieldController, private val sc
     private val dragFilter = OneEuroFilter3(StarFrontDrag.FILTER_MIN_CUTOFF, StarFrontDrag.FILTER_BETA)
     private val orbitFilter = OneEuroFilter3(2.2f, 8f)
     private val session = StarGestureSession(0.95f) { controller.reduceMotion }
+    private val controllerSession = StarGestureSession(0.95f) { controller.reduceMotion }
+    private val controllerSeaFilters = mapOf(StarHandSide.LEFT to OneEuroFilter3(0.7f), StarHandSide.RIGHT to OneEuroFilter3(0.7f))
+    private var controllerGripActive = false
     private val inertia = StarAngularInertia()
     private val arbiter = StarPinchArbiter()
     private val down = HashMap<StarHandSide, StarPinchTarget>()
@@ -70,6 +73,10 @@ class StarFieldInput(private val controller: StarFieldController, private val sc
     private val systemDownAt = HashMap<Long, Double>()
     private var lastFrameNow: Double? = null
 
+    val isDraggingFront: Boolean get() = drag != null
+
+    fun stopInertia() { inertia.stop() }
+
     private class Drag(
         var side: StarHandSide,
         val pointerId: Long?,
@@ -79,6 +86,7 @@ class StarFieldInput(private val controller: StarFieldController, private val sc
         val fromWall: Boolean = false,
     ) {
         var moved = false
+        var depthOffset = 0f
     }
     private var drag: Drag? = null
 
@@ -90,6 +98,7 @@ class StarFieldInput(private val controller: StarFieldController, private val sc
     private var lastHoveredIndex: Int? = null
     private var lastHoverStar: Int? = null
     private var lastHoverAt: Double = -1.0
+    private var lastPointerActivityAt: Double = -10.0
     private var lastEyeStar: Int? = null
     private var lastEyeStarAt: Double = -1.0
 
@@ -97,8 +106,12 @@ class StarFieldInput(private val controller: StarFieldController, private val sc
         private set
 
     /** 路一实时悬停检测（手柄射线 / 眼手指针 / 鼠标）。 */
-    fun pointerHover(entity: Entity?, now: Double) {
-        if (route == StarGazeRoute.EYE) return
+    fun pointerHover(entity: Entity?, now: Double, isRayOrPointer: Boolean = false) {
+        if (isRayOrPointer && entity != null) {
+            lastPointerActivityAt = now
+        }
+        val allowRayHoverInEye = isRayOrPointer && (now - lastPointerActivityAt <= POINTER_RAY_GRACE_SEC)
+        if (route == StarGazeRoute.EYE && !allowRayHoverInEye) return
         val hit = entity?.let { scene.targetKind(it, controller::cardHandleOf) }
         val next = (hit as? StarPinchHit.Star)?.index
         if (next != null) {
@@ -112,11 +125,13 @@ class StarFieldInput(private val controller: StarFieldController, private val sc
     }
 
     /** 路一 / 统一指针按下期间移动（优先驱动面前星/团/卡片横条拖动，其次驱动单手拨转星系）。 */
-    fun pointerMove(pointerId: Long, hitPoint3D: V3, now: Double) {
+    fun pointerMove(pointerId: Long, hitPoint3D: V3, now: Double, isRayOrPointer: Boolean = false) {
+        if (isRayOrPointer) lastPointerActivityAt = now
         drag?.let { d ->
             if (!d.useHandTracking && d.pointerId == pointerId) {
                 val p = if (d.fromWall) {
-                    val dist = d.drag.objectStart.distance(scene.head).coerceAtLeast(0.5f)
+                    val dist = (d.drag.objectStart.distance(scene.head) + d.depthOffset)
+                        .coerceIn(StarFrontDrag.DISTANCE_MIN, StarFrontDrag.DISTANCE_MAX)
                     val dir = (hitPoint3D - scene.head).let {
                         if (it.lengthSquared() > 1e-6f) it.normalized() else scene.headForward
                     }
@@ -125,19 +140,26 @@ class StarFieldInput(private val controller: StarFieldController, private val sc
                     hitPoint3D
                 }
                 val nextPos = d.drag.update(dragFilter.filter(p, now), scene.head) ?: return
+                val adjusted = if (d.fromWall || d.depthOffset == 0f) {
+                    nextPos
+                } else {
+                    val v = nextPos - scene.head
+                    val dir = if (v.lengthSquared() > 1e-6f) v.normalized() else scene.headForward
+                    StarFrontDrag.clamp(nextPos + dir * d.depthOffset, scene.head)
+                }
                 if (!d.moved) {
                     d.moved = true
                     Log.i(TAG, "星图开始拖动: target=${d.target} pointerId=$pointerId")
                 }
-                applyDrag(d.target, nextPos, now)
+                applyDrag(d.target, adjusted, now)
                 scene.isUserInteracting = true
                 return
             }
         }
         val o = singleOrbit ?: return
         if (o.pointerId != pointerId || twoHands) return
-        // 手部追踪已在 frame() 中用真实三维手点驱动时，不重复覆盖
-        if (controller.handTrackingSeen && handPos[o.side] != null) return
+        // 手部追踪已在 frame() 中用真实三维手点按下驱动时，不重复覆盖；手松开或切到手柄/鼠标时立即放行
+        if (detectors.getValue(o.side).pressed && handPos[o.side] != null) return
         val dir = (hitPoint3D - scene.head).let { if (it.lengthSquared() > 1e-6f) it.normalized() else scene.headForward }
         val virtualPoint = scene.head + dir * 0.45f
         val nextPose = o.orbit.update(orbitFilter.filter(virtualPoint, now), now) ?: return
@@ -157,7 +179,8 @@ class StarFieldInput(private val controller: StarFieldController, private val sc
             gaze = null
             lastEyeStar = null
         } else {
-            if (lastHoveredIndex != null || scene.hoveredStar != null) {
+            val rayActive = now - lastPointerActivityAt <= POINTER_RAY_GRACE_SEC
+            if (!rayActive && (lastHoveredIndex != null || scene.hoveredStar != null)) {
                 lastHoveredIndex = null
                 scene.hoveredStar = null
             }
@@ -183,9 +206,10 @@ class StarFieldInput(private val controller: StarFieldController, private val sc
         }
         if (palmShown != (palmPlacement != null)) palmShown = palmPlacement != null
 
-        // 捏合边沿
+        // 捏合边沿（丢手时清理 handPos，避免切回手柄/鼠标后陈旧手坐标阻断旋转）
         for ((side, frame) in listOf(StarHandSide.LEFT to left, StarHandSide.RIGHT to right)) {
-            frame?.pinchPoint?.let { handPos[side] = it }
+            val pt = frame?.pinchPoint
+            if (pt != null) handPos[side] = pt else handPos.remove(side)
             when (detectors.getValue(side).feed(frame?.pinch)) {
                 1 -> handDown(side, now, head)
                 -1 -> handUp(side, now)
@@ -245,7 +269,49 @@ class StarFieldInput(private val controller: StarFieldController, private val sc
             }
         }
 
-        scene.isUserInteracting = down.isNotEmpty() || drag != null || singleOrbit?.orbit?.active == true || inertia.isMoving
+        scene.isUserInteracting = down.isNotEmpty() || drag != null || singleOrbit?.orbit?.active == true || inertia.isMoving || controllerGripActive
+    }
+
+    /** 拖动面前物体（星体/聚拢群组/卡片）时，用左摇杆前后推拉径向距离（0.5-2.0 m）。 */
+    fun adjustFrontDragDepth(deltaMeters: Float, now: Double): Boolean {
+        val d = drag ?: return false
+        if (!deltaMeters.isFinite() || deltaMeters == 0f) return false
+        val cur = objectPosition(d.target) ?: return false
+        val radial = cur - scene.head
+        val curDist = radial.length()
+        val dir = if (curDist > 1e-4f) radial / curDist else scene.headForward
+        val clamped = StarFrontDrag.clamp(cur + dir * deltaMeters, scene.head)
+        val actualDelta = clamped.distance(scene.head) - curDist
+        d.depthOffset += actualDelta
+        d.moved = true
+        applyDrag(d.target, clamped, now)
+        scene.isUserInteracting = true
+        return true
+    }
+
+    /** 双手手柄同时按住 Grip（非 Trigger）时的双手星系缩放/平移/旋转驱动。 */
+    fun controllerTwoHandGrip(now: Double, head: V3, leftPos: V3?, rightPos: V3?) {
+        if (leftPos != null && rightPos != null) {
+            controllerGripActive = true
+            val feeding = mapOf(
+                StarHandSide.LEFT to controllerSeaFilters.getValue(StarHandSide.LEFT).filter(leftPos, now),
+                StarHandSide.RIGHT to controllerSeaFilters.getValue(StarHandSide.RIGHT).filter(rightPos, now),
+            )
+            controllerSession.shellRadius = scene.shellRadius
+            controllerSession.math.scaleRange = scene.scaleRange()
+            controllerSession.update(now, head, feeding, scene.seaPose)?.let { pose ->
+                inertia.stop()
+                singleOrbit = null
+                controller.cancelPoseAnim()
+                scene.seaPose = pose.copy(pitch = 0f)
+            }
+            scene.isUserInteracting = true
+        } else if (controllerGripActive) {
+            controllerGripActive = false
+            controllerSession.end()
+            controllerSeaFilters.values.forEach { it.reset() }
+            scene.resizeHits()
+        }
     }
 
     private fun pickEyeStar(g: StarGazeRay, now: Double): Int? {
@@ -297,13 +363,12 @@ class StarFieldInput(private val controller: StarFieldController, private val sc
         end(side)
     }
 
-    /** 路一 / 统一空间指针按下（看 + 捏 / 射线 / 鼠标；路二下优先结合眼动射线选星）。 */
-    fun systemDown(pointerId: Long, entity: Entity?, hitPoint3D: V3, now: Double) {
+    /** 路一 / 统一空间指针按下（看 + 捏 / 射线 / 鼠标；路二下仅非射线指针才由眼动射线兜底选星）。 */
+    fun systemDown(pointerId: Long, entity: Entity?, hitPoint3D: V3, now: Double, isRayOrPointer: Boolean = false) {
         var hit = scene.targetKind(entity, controller::cardHandleOf) ?: return
         inertia.stop()
-        if (!controller.handTrackingSeen && down.isNotEmpty() && systemSides.isNotEmpty() && pointerId !in systemSides) {
-            resetAll()
-        } else if (pointerId !in systemSides && systemSides.isNotEmpty()) {
+        if (isRayOrPointer) lastPointerActivityAt = now
+        if (pointerId !in systemSides && systemSides.isNotEmpty()) {
             val stale = systemSides.entries.filter { (oldPid, oldSide) ->
                 !detectors.getValue(oldSide).pressed && oldSide !in pressedAt && now - (systemDownAt[oldPid] ?: now) > 0.25
             }
@@ -322,7 +387,8 @@ class StarFieldInput(private val controller: StarFieldController, private val sc
                 if (systemSides.isEmpty() && down.isEmpty()) resetAll()
             }
         }
-        val target = if (route == StarGazeRoute.EYE && gaze != null) {
+        val rayActive = isRayOrPointer || (now - lastPointerActivityAt <= POINTER_RAY_GRACE_SEC)
+        val target = if (route == StarGazeRoute.EYE && gaze != null && !rayActive) {
             val g = gaze!!
             val eyePick = pickEyeStar(g, now)
             when (hit) {
@@ -523,6 +589,7 @@ class StarFieldInput(private val controller: StarFieldController, private val sc
     companion object {
         const val TAG = "FuanStar"
         private const val PINCH_GRACE_SEC = 0.14
+        private const val POINTER_RAY_GRACE_SEC = 1.5
         private val EYE_GRACE_ANGLE = 3.8f * DEG
         private val HOVER_GRACE_ANGLE = 4.5f * DEG
     }

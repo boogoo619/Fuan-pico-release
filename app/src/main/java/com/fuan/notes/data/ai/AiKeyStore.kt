@@ -8,6 +8,9 @@ import android.util.Log
 import com.fuan.notes.core.ai.AiConfig
 import com.fuan.notes.core.ai.AiDefaults
 import com.fuan.notes.core.ai.AiServiceMode
+import com.fuan.notes.core.ai.FlashAsr
+import com.fuan.notes.core.ai.Model3dPreset
+import com.fuan.notes.core.ai.TripoRegion
 import com.fuan.notes.core.json.Json
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -107,18 +110,27 @@ class AiKeyStore(context: Context) {
 
         fun encode(c: AiConfig): String = Json.write(
             linkedMapOf(
-                "version" to 2,
+                "version" to 4,
                 "mode" to c.mode.raw,
                 "cloudBaseUrl" to c.cloudBaseUrl,
+                "speechEndpoint" to c.speechEndpoint,
+                "speechFallbackEndpoint" to c.speechFallbackEndpoint,
+                "speechModel" to c.speechModel,
                 "speechKey" to c.speechKey,
                 "llmBaseUrl" to c.llmBaseUrl,
                 "llmModel" to c.llmModel,
                 "llmKey" to c.llmKey,
+                "judgeEndpoint" to c.judgeEndpoint,
+                "judgeModel" to c.judgeModel,
                 "judgeKey" to c.judgeKey,
                 "visionUseLlm" to c.visionUseLlm,
                 "visionBaseUrl" to c.visionBaseUrl,
                 "visionModel" to c.visionModel,
                 "visionKey" to c.visionKey,
+                "model3dRegion" to c.model3dRegion.raw,
+                "model3dCustomBaseUrl" to c.model3dCustomBaseUrl,
+                "model3dKey" to c.model3dKey,
+                "model3dPreset" to c.model3dPreset.raw,
             ),
         )
 
@@ -130,11 +142,12 @@ class AiKeyStore(context: Context) {
             val llmKey = s("llmKey")
             val judgeKey = s("judgeKey")
             val visionKey = s("visionKey")
+            val model3dKey = s("model3dKey")
             val rawMode = o["mode"] as? String
             val mode = if (rawMode != null) {
                 AiServiceMode.fromRaw(rawMode)
             } else {
-                val hasLegacyKey = listOf(speechKey, llmKey, judgeKey, visionKey).any { it.isNotBlank() }
+                val hasLegacyKey = listOf(speechKey, llmKey, judgeKey, visionKey, model3dKey).any { it.isNotBlank() }
                 if (hasLegacyKey) AiServiceMode.CUSTOM else AiServiceMode.CLOUD
             }
             return AiConfig(
@@ -149,6 +162,15 @@ class AiKeyStore(context: Context) {
                 visionBaseUrl = s("visionBaseUrl").ifEmpty { AiDefaults.VISION_BASE_URL },
                 visionModel = s("visionModel").ifEmpty { AiDefaults.VISION_MODEL },
                 visionKey = visionKey,
+                model3dRegion = TripoRegion.fromRaw(o["model3dRegion"] as? String),
+                model3dCustomBaseUrl = s("model3dCustomBaseUrl"),
+                model3dKey = model3dKey,
+                model3dPreset = Model3dPreset.fromRaw(o["model3dPreset"] as? String),
+                speechEndpoint = s("speechEndpoint").ifEmpty { AiDefaults.SPEECH_ENDPOINT },
+                speechFallbackEndpoint = s("speechFallbackEndpoint").ifEmpty { FlashAsr.ENDPOINT },
+                speechModel = s("speechModel").ifEmpty { AiDefaults.SPEECH_MODEL },
+                judgeEndpoint = s("judgeEndpoint").ifEmpty { AiDefaults.JUDGE_ENDPOINT },
+                judgeModel = s("judgeModel").ifEmpty { AiDefaults.JUDGE_MODEL },
             )
         }
 

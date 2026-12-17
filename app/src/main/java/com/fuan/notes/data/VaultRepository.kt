@@ -317,6 +317,29 @@ class VaultRepository(val files: VaultFiles, val name: String) {
     /** 已经打开的画布（不增加引用计数），供界面读取实时内容。 */
     fun openedCanvas(path: String): CanvasDocument? = canvases[path]
 
+    /**
+     * 后台静默修补指定画布（例如 AI 3D 生成回写 taskId 或完成升级）：
+     * 开着的画布直接静默更新内存（不压入多余撤销步、不因 `aiLocked` 拒写）；
+     * 已关闭的画布加锁直改磁盘文件。
+     */
+    suspend fun patchCanvasSilent(path: String, change: (CanvasDoc) -> CanvasDoc): Boolean =
+        withContext(Dispatchers.Main.immediate) {
+            canvases[path]?.let { return@withContext it.replaceSilent(change) }
+            if (index.files[path] == null) return@withContext false
+            writeLock.withLock {
+                canvases[path]?.let { return@withLock it.replaceSilent(change) }
+                val before = withContext(Dispatchers.IO) { JsonCanvas.decode(files.readText(path)) }
+                val after = change(before)
+                if (after == before) return@withLock false
+                val file = withContext(Dispatchers.IO) {
+                    files.writeText(path, JsonCanvas.encode(after))
+                    files.describe(path)
+                }
+                index = index.withFile(file)
+                true
+            }
+        }
+
     private fun scheduleCanvasSave(doc: CanvasDocument) {
         pendingCanvasSaves.remove(doc)?.cancel()
         pendingCanvasSaves[doc] = scope.launch {

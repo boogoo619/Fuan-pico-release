@@ -75,6 +75,7 @@ class TabletopGestureHandler(
     private val lengthConverter: PhysicalLengthConverter,
     private val onOpenNode: (CanvasNode) -> Unit = {},
 ) {
+    var modifierMultiSelect: Boolean = false
     private var twoHandPreempting = false
     private var pendingScaleDelta: SpatialScaleValue? = null
     private val activePointerInfos = HashMap<Long, SpatialPointerInfo>()
@@ -197,12 +198,33 @@ class TabletopGestureHandler(
                     onDragStart = { startOffset, value -> handleDragStart(startOffset, value) },
                     onDragEnd = { handleDragEnd() },
                     onDragCancel = { handleDragCancel() },
-                    onDrag = { value -> handleDrag(value) },
+                onDrag = { value -> handleDrag(value) },
                 )
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
                 Log.w(TAG, "空间拖拽手势异常", t)
+            }
+        }
+        // 6. 鼠标滚轮 & 手柄摇杆（系统转译 ACTION_SCROLL）围绕光标地面交点缩放沙盘
+        .pointerInput(state, scene) {
+            awaitPointerEventScope {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Main)
+                    if (event.type != PointerEventType.Scroll) continue
+                    val change = event.changes.firstOrNull() ?: continue
+                    val dy = change.scrollDelta.y
+                    if (dy == 0f) continue
+                    val factor = exp(-dy * 0.12f)
+                    val anchor = latestActivePointerWorld()
+                        ?: viewOffsetToWorldGround(Offset3D(change.position.x, change.position.y, 0f))
+                    if (anchor != null) {
+                        state.zoomAt(factor, anchor.first, anchor.second)
+                    } else {
+                        state.zoomBy(factor)
+                    }
+                    change.consume()
+                }
             }
         }
 
@@ -364,10 +386,11 @@ class TabletopGestureHandler(
         when (target) {
             is TabletopScene.HitTarget.Node -> {
                 val nodeId = target.nodeId
-                val isDoubleTap = lastTapNodeId == nodeId && (now - lastTapUptimeMs) in 1L..DOUBLE_TAP_WINDOW_MS
-                lastTapNodeId = nodeId
+                val multi = modifierMultiSelect
+                val isDoubleTap = !multi && lastTapNodeId == nodeId && (now - lastTapUptimeMs) in 1L..DOUBLE_TAP_WINDOW_MS
+                lastTapNodeId = if (multi) null else nodeId
                 lastTapUptimeMs = now
-                state.selectNode(nodeId, multi = false)
+                state.selectNode(nodeId, multi = multi)
                 if (isDoubleTap) {
                     lastTapNodeId = null
                     val node = state.doc.node(nodeId) ?: return
@@ -416,8 +439,12 @@ class TabletopGestureHandler(
         activeDrag = null
         val target = scene.resolveHitTarget(value.targetEntity)
 
-        // 绘制或擦除模式下，禁用节点本体拖动，直接落在桌面 Y = 0 平面
+        // 绘制或擦除模式下，禁用节点本体拖动；抓手平移开关开启时直接平移桌面，否则落在桌面 Y = 0 平面绘制
         if (state.toolMode != CanvasDrawTool.SELECT) {
+            if (state.drawPanMode) {
+                activeDrag = DragSession.DeckPan
+                return
+            }
             if (state.aiLocked) return
             when (val kind = state.toolMode.strokeKind) {
                 null -> {

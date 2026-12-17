@@ -4,6 +4,9 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,6 +47,7 @@ import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.fuan.notes.core.canvas.CanvasColors
 import com.fuan.notes.core.canvas.CanvasContrast
@@ -66,6 +70,7 @@ import com.fuan.notes.ui.common.icon
 import com.fuan.notes.ui.common.onSecondaryClick
 import com.fuan.notes.ui.note.WindowChromePalette
 import com.fuan.notes.ui.page.PageState
+import com.fuan.notes.ui.theme.FuanColors
 import com.pico.spatial.ui.design.HorizontalDivider
 import com.pico.spatial.ui.design.Icon
 import com.pico.spatial.ui.design.IconButton
@@ -78,6 +83,7 @@ import com.pico.spatial.ui.design.SegmentControl
 import com.pico.spatial.ui.design.SegmentControlDefaults
 import com.pico.spatial.ui.design.SegmentItem
 import com.pico.spatial.ui.design.Text
+import com.pico.spatial.ui.design.containerCornerRadius
 import com.pico.spatial.ui.design.icons.PicoIcons
 import com.pico.spatial.ui.design.icons.outlined.Delete
 import com.pico.spatial.ui.design.icons.outlined.Edit
@@ -88,6 +94,7 @@ import com.pico.spatial.ui.design.menu.Menu
 import com.pico.spatial.ui.design.menu.MenuItem
 import com.pico.spatial.ui.design.menu.SubMenu
 import com.pico.spatial.ui.design.menu.rememberMenuPositionProvider
+import com.pico.spatial.ui.design.textStyle
 import com.pico.spatial.ui.design.windows.popup.HorizontalPlacement
 import com.pico.spatial.ui.foundation.hover.spatialHoverEffect
 import com.pico.spatial.ui.foundation.vibrant.Vibrant
@@ -104,6 +111,7 @@ fun Sidebar(
     state: ShellState,
     palette: WindowChromePalette = WindowChromePalette.of(state.display.theme),
     onCapture: (folder: String) -> Unit = {},
+    searchFocusTick: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     val bar = state.sidebar
@@ -116,7 +124,7 @@ fun Sidebar(
             .then(surface)
             .padding(start = 16.dp, end = 16.dp, top = 22.dp, bottom = 16.dp),
     ) {
-        HeaderRow(state, palette)
+        HeaderRow(state, palette, searchFocusTick = searchFocusTick)
         Spacer(Modifier.height(4.dp))
         Box(Modifier.alpha(if (bar.searching) 0f else 1f)) { SecondRow(state, palette, enabled = !bar.searching, onCapture = onCapture) }
         Spacer(Modifier.height(4.dp))
@@ -158,14 +166,64 @@ private fun HeaderButton(
     ) { Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp), tint = tint) }
 }
 
+/** 侧栏首行主控件（「资源库 | 大纲」、搜索框与右侧操作圆钮）统一高度，与 `SegmentControlDefaults.Regular` / `SearchField` 最小高度一致。 */
+private val SidebarHeaderControlHeight = 48.dp
+
+/** 侧栏首行控件（「资源库 | 大纲」或搜索框）与右侧操作圆钮的水平间距，避免空间悬浮态外框碰撞。 */
+private val SidebarHeaderGap = 12.dp
+
+/** 侧栏首行右侧圆形操作钮（搜索 / 结束搜索）：48 dp 正圆对齐左侧胶囊高度，平时与胶囊轨道同质感，悬浮态给出清晰高亮。 */
 @Composable
-private fun HeaderRow(state: ShellState, palette: WindowChromePalette) {
+private fun SidebarHeaderActionButton(
+    icon: ImageVector,
+    label: String,
+    palette: WindowChromePalette,
+    iconSize: Dp = 20.dp,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val tint = if (enabled) palette.primary else palette.disabled
+    val hoverSource = remember { MutableInteractionSource() }
+    val hovered by hoverSource.collectIsHoveredAsState()
+    // 毛玻璃态下直接使用系统 Vibrant 色值切态，避免普通 Color 动画破坏 Vibrant 编码。
+    val containerColor = when {
+        !enabled -> palette.controlFill
+        hovered -> when {
+            !palette.isPaper -> palette.selectedRow
+            palette.isDark -> Color.White.copy(alpha = 0.22f)
+            else -> FuanColors.DarkInk.copy(alpha = 0.14f)
+        }
+        else -> palette.controlFill
+    }
+    IconButton(
+        onClick = onClick,
+        enabled = enabled,
+        size = IconButtonDefaults.iconButtonSize(SidebarHeaderControlHeight),
+        shape = CircleShape,
+        colors = IconButtonDefaults.iconButtonColors(
+            containerColor = containerColor,
+            contentColor = tint,
+        ),
+        modifier = Modifier
+            .hoverable(hoverSource, enabled = enabled)
+            .semantics { contentDescription = label },
+    ) {
+        Icon(icon, contentDescription = null, modifier = Modifier.size(iconSize), tint = tint)
+    }
+}
+
+@Composable
+private fun HeaderRow(state: ShellState, palette: WindowChromePalette, searchFocusTick: Int = 0) {
     val bar = state.sidebar
     val isPaper = palette.isPaper
-    Row(Modifier.fillMaxWidth().height(56.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        modifier = Modifier.fillMaxWidth().height(56.dp),
+        horizontalArrangement = Arrangement.spacedBy(SidebarHeaderGap),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         if (bar.searching) {
             val focus = remember { FocusRequester() }
-            LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+            LaunchedEffect(searchFocusTick) { runCatching { focus.requestFocus() } }
             val searchColors = if (isPaper) {
                 SearchFieldDefaults.searchFieldColors(
                     textColor = palette.primary,
@@ -189,10 +247,14 @@ private fun HeaderRow(state: ShellState, palette: WindowChromePalette) {
                         tint = palette.tertiary,
                     )
                 },
-                modifier = Modifier.weight(1f).focusRequester(focus).semantics { contentDescription = "搜索此仓库" },
-                placeholder = { Text("搜索此仓库", color = palette.tertiary) },
+                modifier = Modifier
+                    .weight(1f)
+                    .height(SidebarHeaderControlHeight)
+                    .focusRequester(focus)
+                    .semantics { contentDescription = "搜索此仓库" },
+                placeholder = { Text("搜索此仓库", color = palette.tertiary, maxLines = 1) },
             )
-            HeaderButton(FuanIcons.Close, "结束搜索", palette) { bar.endSearch() }
+            SidebarHeaderActionButton(FuanIcons.Close, "结束搜索", palette) { bar.endSearch() }
         } else {
             val itemColors = if (isPaper) {
                 SegmentControlDefaults.colors(
@@ -204,20 +266,25 @@ private fun HeaderRow(state: ShellState, palette: WindowChromePalette) {
             } else {
                 SegmentControlDefaults.colors()
             }
+            val regular = SegmentControlDefaults.Regular
             SegmentControl(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).height(SidebarHeaderControlHeight),
                 backgroundColor = if (isPaper) palette.segmentTrack else SegmentControlDefaults.backgroundColor,
+                cornerRadius = regular.containerCornerRadius(),
             ) {
                 SidebarMode.entries.forEach { mode ->
                     val selected = bar.mode == mode
                     SegmentItem(
                         selected = selected,
                         onClick = { bar.mode = mode },
+                        textStyle = regular.textStyle(),
                         colors = itemColors,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                         modifier = Modifier.weight(1f),
                         title = {
                             Text(
                                 mode.label,
+                                maxLines = 1,
                                 color = if (isPaper) {
                                     if (selected) palette.segmentSelectedText else palette.segmentUnselectedText
                                 } else {
@@ -228,7 +295,7 @@ private fun HeaderRow(state: ShellState, palette: WindowChromePalette) {
                     )
                 }
             }
-            HeaderButton(PicoIcons.Outlined.Search, "搜索此仓库", palette) { bar.searching = true }
+            SidebarHeaderActionButton(PicoIcons.Outlined.Search, "搜索此仓库", palette) { bar.searching = true }
         }
     }
 }

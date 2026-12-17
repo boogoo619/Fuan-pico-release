@@ -26,9 +26,10 @@ object NoteSearch {
         val updatedWithinDays: Double? = null,
         val linkedTo: String? = null,
         val untagged: Boolean = false,
+        val excludeOnboarding: Boolean = false,
     ) {
         val isEmpty: Boolean
-            get() = folder == null && tag == null && updatedWithinDays == null && linkedTo == null && !untagged
+            get() = folder == null && tag == null && updatedWithinDays == null && linkedTo == null && !untagged && !excludeOnboarding
 
         companion object {
             val EMPTY = NoteFilter()
@@ -112,6 +113,9 @@ object NoteSearch {
             val dStr = if (days % 1.0 == 0.0) days.toLong().toString() else days.toString()
             reasons += "最近 $dStr 天内修改"
         }
+        if (filter.excludeOnboarding) {
+            paths = paths.filterTo(LinkedHashSet()) { !OnboardingNotes.isOnboarding(it) }
+        }
         return FilterResult.Ok(paths, reasons)
     }
 
@@ -141,7 +145,8 @@ object NoteSearch {
         }
         val allowedPaths = filtered?.paths
         class Doc(val path: String, val title: String, val tags: String, val body: String)
-        val sourceNotes = allowedPaths?.mapNotNull { index.notes[it] } ?: index.notes.values
+        val sourceNotes = (allowedPaths?.mapNotNull { index.notes[it] } ?: index.notes.values)
+            .let { notes -> if (filter.excludeOnboarding) notes.filter { !OnboardingNotes.isOnboarding(it.path) } else notes }
         val docs = sourceNotes.map { n ->
             Doc(n.path, n.title.lowercase(), n.parsed.tags.joinToString(" ").lowercase(), body(n).lowercase())
         }
@@ -167,7 +172,7 @@ object NoteSearch {
             if (score > 0) out += Candidate(d.path, score, matched)
         }
         out.sortWith(ORDER)
-        val boosted = linkBoosted(out, index)
+        val boosted = linkBoosted(out, index, excludeOnboarding = filter.excludeOnboarding)
         val finalList = if (allowedPaths != null) boosted.filter { it.path in allowedPaths } else boosted
         return finalList.take(limit)
     }
@@ -180,12 +185,17 @@ object NoteSearch {
     internal const val LINK_SOURCES = 5
     internal const val LINK_WEIGHT = 0.5
 
-    internal fun linkBoosted(ranked: List<Candidate>, index: VaultIndex): List<Candidate> {
+    internal fun linkBoosted(
+        ranked: List<Candidate>,
+        index: VaultIndex,
+        excludeOnboarding: Boolean = false,
+    ): List<Candidate> {
         val byPath = LinkedHashMap<String, Candidate>()
         ranked.forEach { byPath[it.path] = it }
         for (src in ranked.take(LINK_SOURCES)) {
             val targets = index.outLinks(src.path).mapNotNull { it.targetPath }
-                .filter { index.notes.containsKey(it) && it != src.path }.toSet()
+                .filter { index.notes.containsKey(it) && it != src.path && (!excludeOnboarding || !OnboardingNotes.isOnboarding(it)) }
+                .toSet()
             for (t in targets) {
                 val c = byPath[t] ?: Candidate(t, 0.0, emptyList())
                 byPath[t] = c.copy(score = c.score + src.score * LINK_WEIGHT, matched = c.matched + "←${VaultPaths.title(src.path)}")

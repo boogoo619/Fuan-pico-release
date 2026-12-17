@@ -55,6 +55,7 @@ import com.fuan.notes.core.ai.VoiceAgentRunner
 import com.fuan.notes.core.ai.VoiceEndMode
 import com.fuan.notes.ui.note.WindowChromePalette
 import com.fuan.notes.ui.starfield.StarIcons
+import com.fuan.notes.ui.theme.FuanColors
 import com.pico.spatial.ui.design.Icon
 import com.pico.spatial.ui.design.IconButton
 import com.pico.spatial.ui.design.IconButtonDefaults
@@ -165,8 +166,6 @@ internal fun photoQuickIntents(
         )
     }
 }
-
-private val IntentActionFill = Color(0xFF166659)
 
 /**
  * 统一「语音 + 单行输入 + 发送」意图输入条：
@@ -287,8 +286,8 @@ internal fun PhotoIntentInputRow(
             size = IconButtonDefaults.iconButtonSize(44.dp),
             shape = CircleShape,
             colors = IconButtonDefaults.iconButtonColors(
-                containerColor = if (canSend) IntentActionFill else palette.controlFill,
-                contentColor = if (canSend) Color.White else palette.disabled,
+                containerColor = if (canSend) FuanColors.PrimaryActionFill else palette.controlFill,
+                contentColor = if (canSend) FuanColors.OnPrimaryAction else palette.disabled,
             ),
             modifier = Modifier
                 .then(if (canSend) Modifier.vibrantEffect(Vibrant.None) else Modifier)

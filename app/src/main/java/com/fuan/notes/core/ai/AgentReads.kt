@@ -17,13 +17,15 @@ internal class AgentReads(
     private val events: AgentEventHub,
     val book: ResultBook,
     private val nowMillis: () -> Long = System::currentTimeMillis,
+    private val excludeOnboarding: Boolean = false,
 ) {
     /** search_notes：返回 (回复, 按相关度排序的结果)。网络失败时回复里带 `_fatal`。 */
     suspend fun search(args: JObject, collector: SearchCollector): Pair<JObject, List<ScoredNote>> {
         val keywords = (args["keywords"].strings ?: emptyList()).map { it.trim() }.filter { it.isNotEmpty() }
-        val filter = NoteSearch.NoteFilter.fromArgs(args)
+        val rawFilter = NoteSearch.NoteFilter.fromArgs(args)
+        val filter = rawFilter.copy(excludeOnboarding = rawFilter.excludeOnboarding || excludeOnboarding)
         val intent = args["intent"].str ?: keywords.joinToString(" ").ifEmpty { "按条件筛选笔记" }
-        if (keywords.isEmpty() && filter.isEmpty) {
+        if (keywords.isEmpty() && rawFilter.isEmpty) {
             return jobj("error" to "请至少提供 keywords 或筛选条件（folder/tag/updated_within_days/linked_to/untagged）") to emptyList()
         }
         val now = nowMillis()

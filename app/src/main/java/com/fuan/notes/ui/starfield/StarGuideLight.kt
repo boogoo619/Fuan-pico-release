@@ -56,6 +56,7 @@ internal class StarGuideLight(
     var target: () -> V3? = { null }
     var resolve: (List<String>) -> V3? = { null }
     var previewShowing: () -> Boolean = { false }
+    var dockDrawerOpen: () -> Boolean = { false }
     var onWaveBurst: () -> Unit = {}
 
     init {
@@ -119,7 +120,7 @@ internal class StarGuideLight(
             return
         }
         // 预览卡下沿与底座之间只有一小段间隙，限位以免覆盖发送按钮。
-        val goal = GuideLightShape.anchor(head.g(), forward.g(), previewShowing()).position.v()
+        val goal = GuideLightShape.anchor(head.g(), forward.g(), previewShowing(), dockDrawerOpen()).position.v()
         val at = goal.copy(y = max(goal.y, head.y - 0.37f))
         val cur = placement
         val pos = if (cur == null || reduceMotion) at else cur + (at - cur) * (dt / 0.35).toFloat()

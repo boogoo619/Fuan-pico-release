@@ -75,6 +75,7 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.isCtrlPressed
 import androidx.compose.ui.input.pointer.isShiftPressed
+import androidx.compose.ui.input.pointer.isTertiaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.layout
@@ -457,6 +458,7 @@ private fun CanvasSurface(state: CanvasState) {
                 }
             }
             .pointerInput(state) { wheelZoom(state) }
+            .pointerInput(state) { middleMousePan(state) }
             // Initial 阶段依次读取 PICO 的缩放数据、处理整个画布的多指事件，然后才分发给对象和背景。
             .pointerInput(spatialScale, context) {
                 try {
@@ -507,6 +509,27 @@ private fun CanvasSurface(state: CanvasState) {
                     Modifier
                         .fillMaxSize()
                         .pointerInput(state) { drawGestures(state) },
+                )
+            } else if (state.keyboardInput.isSpacePanning) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .pointerInput(state) { panOnlyGestures(state) },
+                )
+            }
+            val mStart = state.marqueeStart
+            val mCur = state.marqueeCurrent
+            if (mStart != null && mCur != null) {
+                val leftDp = minOf(mStart.x, mCur.x).dp
+                val topDp = minOf(mStart.y, mCur.y).dp
+                val wDp = kotlin.math.abs(mCur.x - mStart.x).dp
+                val hDp = kotlin.math.abs(mCur.y - mStart.y).dp
+                Box(
+                    Modifier
+                        .offset(x = leftDp, y = topDp)
+                        .size(wDp, hDp)
+                        .background(accent.copy(alpha = 0.14f))
+                        .border(1.5.dp, accent.copy(alpha = 0.85f)),
                 )
             }
         }
@@ -597,6 +620,28 @@ private suspend fun PointerInputScope.drawGestures(state: CanvasState) {
         if (state.locked || !state.isDrawing || state.gesturing) return@awaitEachGesture
         state.panel = null
         state.menuFor = null
+
+        if (state.drawPanMode || state.keyboardInput.isSpacePanning) {
+            down.consume()
+            var last = down.position
+            var moved = false
+            while (true) {
+                val event = awaitPointerEvent()
+                if (event.changes.count { it.pressed } >= 2 || state.locked || !state.isDrawing) break
+                val active = event.changes.firstOrNull { it.id == down.id && it.pressed }
+                    ?: event.changes.firstOrNull { it.pressed }
+                    ?: break
+                val delta = active.position - last
+                last = active.position
+                if (delta != Offset.Zero) {
+                    moved = true
+                    state.panPreview(CanvasPoint(delta.x.toDp().value.toDouble(), delta.y.toDp().value.toDouble()))
+                }
+                active.consume()
+            }
+            if (moved) state.commitLive()
+            return@awaitEachGesture
+        }
 
         fun toCanvas(pos: Offset): Pair<Double, Double> {
             val pt = state.canvas(CanvasPoint(pos.x.toDp().value.toDouble(), pos.y.toDp().value.toDouble()))
@@ -754,37 +799,119 @@ private suspend fun PointerInputScope.drawGestures(state: CanvasState) {
     }
 }
 
-/** 空白处单指拖动平移，没动就是单击（取消选中 / 选中连线 / 选中分组）。 */
+private suspend fun PointerInputScope.panOnlyGestures(state: CanvasState) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        down.consume()
+        var last = down.position
+        var moved = false
+        while (true) {
+            val event = awaitPointerEvent()
+            val active = event.changes.firstOrNull { it.id == down.id && it.pressed }
+                ?: event.changes.firstOrNull { it.pressed }
+                ?: break
+            val delta = active.position - last
+            last = active.position
+            if (delta != Offset.Zero) {
+                moved = true
+                state.panPreview(CanvasPoint(delta.x.toDp().value.toDouble(), delta.y.toDp().value.toDouble()))
+            }
+            active.consume()
+        }
+        if (moved) state.commitLive()
+    }
+}
+
+private suspend fun PointerInputScope.middleMousePan(state: CanvasState) {
+    awaitPointerEventScope {
+        var panning = false
+        var lastPos = Offset.Zero
+        while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            val primary = event.changes.firstOrNull() ?: continue
+            if (event.buttons.isTertiaryPressed && primary.pressed) {
+                if (!panning) {
+                    panning = true
+                    lastPos = primary.position
+                    state.cancelSinglePointerGesture()
+                    state.menuFor = null
+                } else {
+                    val delta = primary.position - lastPos
+                    lastPos = primary.position
+                    if (delta != Offset.Zero) {
+                        state.panPreview(CanvasPoint(delta.x.toDp().value.toDouble(), delta.y.toDp().value.toDouble()))
+                    }
+                }
+                event.changes.forEach { it.consume() }
+            } else if (panning) {
+                panning = false
+                state.commitLive()
+            }
+        }
+    }
+}
+
+/** 空白处单指拖动平移（多选态下为空白框选套索），没动就是单击（取消选中 / 选中连线 / 选中分组）。 */
 private suspend fun PointerInputScope.backgroundGestures(state: CanvasState) {
     awaitEachGesture {
         val down = awaitFirstDown()
+        val downDp = CanvasPoint(down.position.x.toDp().value.toDouble(), down.position.y.toDp().value.toDouble())
+        val useMarquee = state.isSelecting && !state.drawPanMode && !state.keyboardInput.isSpacePanning
         var panning = false
+        var marqueeing = false
+        var lastDp = downDp
         var travelled = Offset.Zero
         while (true) {
             val event = awaitPointerEvent()
             if (event.changes.any { it.isConsumed }) {
                 if (panning) state.liveOffset = CanvasPoint.ZERO
+                if (marqueeing) {
+                    state.marqueeStart = null
+                    state.marqueeCurrent = null
+                }
                 return@awaitEachGesture
             }
-            if (event.changes.none { it.pressed }) break
+            val active = event.changes.firstOrNull { it.pressed } ?: break
             val pan = event.calculatePan()
-            if (!panning) {
+            if (!panning && !marqueeing) {
                 travelled += pan
                 if (travelled.getDistance() > viewConfiguration.touchSlop) {
-                    panning = true
+                    if (useMarquee) {
+                        marqueeing = true
+                        state.marqueeStart = downDp
+                        lastDp = CanvasPoint(active.position.x.toDp().value.toDouble(), active.position.y.toDp().value.toDouble())
+                        state.marqueeCurrent = lastDp
+                    } else {
+                        panning = true
+                    }
                     state.menuFor = null
                 }
             }
-            if (panning) {
+            if (marqueeing) {
+                lastDp = CanvasPoint(active.position.x.toDp().value.toDouble(), active.position.y.toDp().value.toDouble())
+                state.marqueeCurrent = lastDp
+                event.changes.forEach { if (it.positionChanged()) it.consume() }
+            } else if (panning) {
                 state.panPreview(CanvasPoint(pan.x.toDp().value.toDouble(), pan.y.toDp().value.toDouble()))
                 event.changes.forEach { if (it.positionChanged()) it.consume() }
             }
         }
-        if (panning) state.commitLive()
-        else state.tapBackground(
-            CanvasPoint(down.position.x.toDp().value.toDouble(), down.position.y.toDp().value.toDouble()),
-            state.keyboardInput.extendsPointerSelection,
-        )
+        when {
+            marqueeing -> {
+                state.selectNodesInScreenRect(
+                    downDp,
+                    lastDp,
+                    additive = state.keyboardInput.extendsPointerSelection,
+                )
+                state.marqueeStart = null
+                state.marqueeCurrent = null
+            }
+            panning -> state.commitLive()
+            else -> state.tapBackground(
+                downDp,
+                state.keyboardInput.extendsPointerSelection,
+            )
+        }
     }
 }
 

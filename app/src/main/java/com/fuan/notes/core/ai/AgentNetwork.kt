@@ -54,9 +54,16 @@ class AiRequest(
 
 class AiResponse(val status: Int, val body: String)
 
+class AiBinaryResponse(val status: Int, val bytes: ByteArray)
+
 /** 发 HTTP 请求的最小接口；测试里换成假实现。 */
 fun interface AiHttp {
     suspend fun send(request: AiRequest): AiResponse
+}
+
+/** 二进制下载接口（用于 `.glb` 模型下载，避免字符串解码破坏二进制内容）。 */
+fun interface AiBinaryHttp {
+    suspend fun download(request: AiRequest, maxBytes: Int): AiBinaryResponse
 }
 
 /** OkHttp 客户端（进程内共用一个）。并发上限要高于 Jev 的闸门（24），否则 20 篇并行会被 OkHttp 默认的每主机 5 个拆成好几批。 */
@@ -157,6 +164,84 @@ class OkHttpAiHttp(
                         response.use { AiResponse(it.code, it.body?.string().orEmpty()) }
                     } catch (e: IOException) {
                         onFailure(call, e)
+                        return
+                    }
+                    continuation.resume(result)
+                }
+            })
+        }
+    }
+}
+
+class OkHttpAiBinaryHttp(
+    private val client: OkHttpClient = AiOkHttp.client,
+    private val tokenProvider: (() -> CloudGatewayTokenProvider?) = { AiGatewayTokens.provider },
+) : AiBinaryHttp {
+    override suspend fun download(request: AiRequest, maxBytes: Int): AiBinaryResponse {
+        val useCloudAuth = AiGatewayTokens.isSentinelAuth(request.header("Authorization"))
+        val provider = if (useCloudAuth) tokenProvider() else null
+        if (useCloudAuth && provider != null) {
+            val origin = AiGatewayTokens.originOf(request.url)
+            val first = execute(request, provider.getToken(origin, false), maxBytes)
+            if (first.status == 401) {
+                val errText = runCatching { String(first.bytes, Charsets.UTF_8) }.getOrDefault("")
+                if (AiGatewayTokens.isTokenRetryable(first.status, errText)) {
+                    return execute(request, provider.getToken(origin, true), maxBytes)
+                }
+            }
+            return first
+        }
+        return execute(request, overrideBearerToken = null, maxBytes = maxBytes)
+    }
+
+    private suspend fun execute(request: AiRequest, overrideBearerToken: String?, maxBytes: Int): AiBinaryResponse {
+        val builder = Request.Builder().url(request.url).get()
+        request.headers.forEach { (k, v) ->
+            val value = if (overrideBearerToken != null && k.equals("Authorization", ignoreCase = true)) {
+                "Bearer $overrideBearerToken"
+            } else {
+                v
+            }
+            builder.header(k, value)
+        }
+        val call = client.newBuilder()
+            .readTimeout((request.timeoutSeconds * 1000).toLong(), TimeUnit.MILLISECONDS)
+            .build()
+            .newCall(builder.build())
+        return suspendCancellableCoroutine { continuation ->
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (continuation.isActive) continuation.resumeWithException(AiOkHttp.map(e))
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    val result = try {
+                        response.use { res ->
+                            val body = res.body ?: return@use AiBinaryResponse(res.code, ByteArray(0))
+                            val len = body.contentLength()
+                            if (len > maxBytes) {
+                                throw IOException("model_too_large")
+                            }
+                            val stream = body.byteStream()
+                            val out = java.io.ByteArrayOutputStream()
+                            val buf = ByteArray(16 * 1024)
+                            var total = 0
+                            while (true) {
+                                val read = stream.read(buf)
+                                if (read < 0) break
+                                total += read
+                                if (total > maxBytes) throw IOException("model_too_large")
+                                out.write(buf, 0, read)
+                            }
+                            AiBinaryResponse(res.code, out.toByteArray())
+                        }
+                    } catch (e: IOException) {
+                        if (e.message == "model_too_large") {
+                            if (continuation.isActive) continuation.resumeWithException(AgentError.BadResponse("模型文件超过大小上限"))
+                        } else {
+                            onFailure(call, e)
+                        }
                         return
                     }
                     continuation.resume(result)

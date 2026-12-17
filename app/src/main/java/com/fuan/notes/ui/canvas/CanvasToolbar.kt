@@ -152,16 +152,34 @@ fun CanvasToolbar(
                 hasStrokes = state.doc.tabletopStrokes.isNotEmpty(),
                 canUndo = state.canUndo,
                 canRedo = state.canRedo,
-                onSelectTool = { state.enterDrawMode(it, context) },
+                panMode = state.drawPanMode,
+                onTogglePanMode = {
+                    state.drawPanMode = !state.drawPanMode
+                    state.focusCanvas()
+                },
+                onSelectTool = {
+                    state.enterDrawMode(it, context)
+                    state.focusCanvas()
+                },
                 onSelectColor = { CanvasDrawPrefs.setColor(context, it) },
                 onSelectWidth = { CanvasDrawPrefs.setWidth(context, it) },
                 onSelectSmoothing = { CanvasDrawPrefs.setSmoothing(context, it) },
                 onClearStrokes = {
                     if (state.clearStrokes()) state.page.notify("已清空笔迹", "撤销") { state.undo() }
+                    state.focusCanvas()
                 },
-                onUndo = { state.undo() },
-                onRedo = { state.redo() },
-                onExitDrawMode = { state.exitDrawMode() },
+                onUndo = {
+                    state.undo()
+                    state.focusCanvas()
+                },
+                onRedo = {
+                    state.redo()
+                    state.focusCanvas()
+                },
+                onExitDrawMode = {
+                    state.exitDrawMode()
+                    state.focusCanvas()
+                },
             )
         } else {
             SubcomposeLayout { constraints ->
@@ -215,8 +233,14 @@ private fun CanvasToolbarControls(
         right = {
             FloatingToolbarIsland(barPalette) {
                 MultiSelectButton(state, compact, barPalette)
-                CanvasCommand(FuanIcons.Undo, "撤销", compact, barPalette, state.canUndo, alwaysIcon = true) { state.undo() }
-                CanvasCommand(FuanIcons.Redo, "重做", compact, barPalette, state.canRedo, alwaysIcon = true) { state.redo() }
+                CanvasCommand(FuanIcons.Undo, "撤销", compact, barPalette, state.canUndo, alwaysIcon = true) {
+                    state.undo()
+                    state.focusCanvas()
+                }
+                CanvasCommand(FuanIcons.Redo, "重做", compact, barPalette, state.canRedo, alwaysIcon = true) {
+                    state.redo()
+                    state.focusCanvas()
+                }
                 IslandDivider(barPalette)
                 PanelButton(state, CanvasPanel.VIEW, PicoIcons.Outlined.ZoomIn, "视图", compact, barPalette, popupPalette, measureOnly) { ViewPanel(state, popupPalette) }
                 PanelButton(state, CanvasPanel.APPEARANCE, FuanIcons.Appearance, "外观", compact, barPalette, popupPalette, measureOnly) { AppearancePanel(state, popupPalette, onSelectTheme) }
@@ -273,7 +297,10 @@ private fun CanvasCommand(
 @Composable
 private fun MultiSelectButton(state: CanvasState, compact: Boolean, palette: WindowChromePalette) {
     val checked = state.isSelecting
-    val onChange: (Boolean) -> Unit = { state.toggleSelecting() }
+    val onChange: (Boolean) -> Unit = {
+        state.toggleSelecting()
+        state.focusCanvas()
+    }
     val modifier = Modifier
         .then(if (checked) Modifier.vibrantEffect(Vibrant.None) else Modifier)
         .semantics { contentDescription = "多选" }
@@ -428,18 +455,18 @@ private fun PanelButton(
 private fun ViewPanel(state: CanvasState, palette: WindowChromePalette) {
     val navigator = LocalSpatialNavigator.current
     Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        BarButton(PicoIcons.Outlined.ZoomOut, "缩小", contentColor = palette.primary) { state.zoomBy(1 / 1.25) }
+        BarButton(PicoIcons.Outlined.ZoomOut, "缩小", contentColor = palette.primary) { state.zoomBy(1 / 1.25); state.focusCanvas() }
         val percent = "${(state.view.zoom * 100).roundToInt()}%"
         Button(
-            onClick = { state.resetZoom() },
+            onClick = { state.resetZoom(); state.focusCanvas() },
             colors = ButtonDefaults.buttonColors(containerColor = palette.controlFill, contentColor = palette.primary),
             modifier = Modifier.width(96.dp).semantics { contentDescription = "缩放 $percent，点按回到 100%" },
         ) {
             Text(percent, color = palette.primary)
         }
-        BarButton(PicoIcons.Outlined.ZoomIn, "放大", contentColor = palette.primary) { state.zoomBy(1.25) }
+        BarButton(PicoIcons.Outlined.ZoomIn, "放大", contentColor = palette.primary) { state.zoomBy(1.25); state.focusCanvas() }
         VerticalDivider(Modifier.height(30.dp), color = palette.divider)
-        BarButton(FuanIcons.FitAll, "适应全部", contentColor = palette.primary) { state.fitAll() }
+        BarButton(FuanIcons.FitAll, "适应全部", contentColor = palette.primary) { state.fitAll(); state.focusCanvas() }
         VerticalDivider(Modifier.height(30.dp), color = palette.divider)
         Button(
             onClick = {

@@ -21,13 +21,13 @@ import kotlinx.coroutines.withContext
  */
 object AiServices {
     private var store: AiKeyStore? = null
-    private var gatewayAuth: AiGatewayAuth? = null
 
     var config: AiConfig by mutableStateOf(AiConfig.cloudDefault())
         private set
 
     val isReady: Boolean get() = config.isComplete
     val isVisionReady: Boolean get() = config.isVisionReady
+    val isModel3dReady: Boolean get() = config.isModel3dReady
     val missing: List<AiService> get() = config.missing
 
     /** 读入保存的配置（只做一次）；设置页与 AI 入口打开时调用。 */
@@ -41,13 +41,10 @@ object AiServices {
         }.getOrDefault("unknown")
         val auth = AiGatewayAuth(s, appVersion = versionName)
         store = s
-        gatewayAuth = auth
         AiGatewayTokens.provider = auth
         val loaded = s.read()
         config = loaded
-        if (loaded.isCloud) {
-            auth.prewarm(loaded.effectiveCloudBaseUrl())
-        }
+        CloudAiConsent.init(appContext)
     }
 
     /** 保存。key 清理空白与引号；地址与模型名留空则回到默认值。 */
@@ -56,9 +53,6 @@ object AiServices {
         val c = draft.cleaned()
         withContext(Dispatchers.IO) { checkNotNull(store).write(c) }
         config = c
-        if (c.isCloud) {
-            gatewayAuth?.prewarm(c.effectiveCloudBaseUrl())
-        }
         return c
     }
 

@@ -220,6 +220,9 @@ data class TabletopModelSpec(
     val prompt: String? = null,
     val status: String? = null,
     val label: String? = null,
+    val taskId: String? = null,
+    val channel: String? = null,
+    val error: String? = null,
     val extra: Map<String, Any?> = emptyMap(),
 ) {
     val presetModel: TabletopPresetModel? get() = TabletopPresetModel.of(preset)
@@ -228,14 +231,17 @@ data class TabletopModelSpec(
         val m = LinkedHashMap<String, Any?>()
         extra.forEach { (k, v) -> if (k !in KNOWN_KEYS) m[k] = v }
         m["source"] = source
-        preset?.let { m["preset"] = it }
+        preset?.trim()?.takeIf { it.isNotEmpty() }?.let { m["preset"] = it }
         val normalizedScale = roundScale(scale)
         if (source != SOURCE_AI_PLACEHOLDER || normalizedScale != 1.0) {
             m["scale"] = normalizedScale
         }
         prompt?.let { m["prompt"] = it }
-        status?.let { m["status"] = it }
+        status?.trim()?.takeIf { it.isNotEmpty() }?.let { m["status"] = it }
         label?.trim()?.takeIf { it.isNotEmpty() }?.let { m["label"] = it }
+        taskId?.trim()?.takeIf { it.isNotEmpty() }?.let { m["taskId"] = it }
+        channel?.trim()?.takeIf { it.isNotEmpty() }?.let { m["channel"] = it }
+        error?.trim()?.takeIf { it.isNotEmpty() }?.let { m["error"] = it }
         return m
     }
 
@@ -244,11 +250,13 @@ data class TabletopModelSpec(
         const val SOURCE_FILE = "file"
         const val SOURCE_AI_PLACEHOLDER = "ai_placeholder"
         const val STATUS_PLACEHOLDER = "placeholder"
+        const val STATUS_GENERATING = "generating"
+        const val STATUS_FAILED = "failed"
         const val MIN_SCALE = 0.25
         const val MAX_SCALE = 3.0
         const val SCALE_STEP = 0.25
 
-        internal val KNOWN_KEYS = setOf("source", "preset", "scale", "prompt", "status", "label")
+        internal val KNOWN_KEYS = setOf("source", "preset", "scale", "prompt", "status", "label", "taskId", "channel", "error")
 
         fun clampScale(scale: Double): Double =
             if (!scale.isFinite() || scale <= 0.0) 1.0 else scale.coerceIn(MIN_SCALE, MAX_SCALE)
@@ -269,17 +277,20 @@ data class TabletopModelSpec(
 
         fun fromMap(raw: Map<*, *>): TabletopModelSpec? {
             val source = raw["source"] as? String ?: return null
-            val preset = raw["preset"] as? String
+            val preset = (raw["preset"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
             val rawScale = (raw["scale"] as? Number)?.toDouble()
             val scale = if (rawScale != null && rawScale.isFinite() && rawScale > 0.0) clampScale(rawScale) else 1.0
             val prompt = raw["prompt"] as? String
-            val status = raw["status"] as? String
+            val status = (raw["status"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
             val label = (raw["label"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+            val taskId = (raw["taskId"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+            val channel = (raw["channel"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+            val error = (raw["error"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
             val extra = LinkedHashMap<String, Any?>()
             raw.forEach { (k, v) ->
                 if (k is String && k !in KNOWN_KEYS) extra[k] = v
             }
-            return TabletopModelSpec(source, preset, scale, prompt, status, label, extra)
+            return TabletopModelSpec(source, preset, scale, prompt, status, label, taskId, channel, error, extra)
         }
     }
 }
@@ -769,13 +780,18 @@ object TabletopEdits {
         center: CanvasPoint,
         color: String? = "5",
         visible: CanvasRect? = null,
+        status: String = TabletopModelSpec.STATUS_PLACEHOLDER,
+        channel: String? = null,
+        preset: String? = null,
     ): Pair<CanvasDoc, String> {
         val id = CanvasEdits.newId(doc)
         val rect = spot(doc, CanvasSize(220.0, 220.0), center, visible)
         val spec = TabletopModelSpec(
             source = TabletopModelSpec.SOURCE_AI_PLACEHOLDER,
+            preset = preset,
             prompt = prompt,
-            status = TabletopModelSpec.STATUS_PLACEHOLDER,
+            status = status,
+            channel = channel,
         )
         val node = CanvasNode(
             id = id,
@@ -789,6 +805,68 @@ object TabletopEdits {
             fuan = mapOf("kind" to "model", "model" to spec.toMap()),
         )
         return doc.copy(nodes = doc.nodes + node) to id
+    }
+
+    /** 更新 AI 占位节点状态（`generating` / `failed`、`taskId`、`error`）；节点已被删除或已升级时静默跳过。 */
+    fun updateAiPlaceholderState(
+        doc: CanvasDoc,
+        nodeId: String,
+        status: String,
+        taskId: String? = null,
+        channel: String? = null,
+        preset: String? = null,
+        error: String? = null,
+    ): CanvasDoc = CanvasEdits.update(doc, nodeId) { node ->
+        if (node.tabletopModelSource != TabletopModelSpec.SOURCE_AI_PLACEHOLDER) return@update node
+        val base = node.tabletopModel ?: TabletopModelSpec(
+            source = TabletopModelSpec.SOURCE_AI_PLACEHOLDER,
+            prompt = node.text?.takeIf { it.isNotBlank() },
+        )
+        val nextSpec = base.copy(
+            status = status,
+            taskId = taskId ?: base.taskId,
+            channel = channel ?: base.channel,
+            preset = preset ?: base.preset,
+            error = error,
+        )
+        node.withTabletopProps(model = nextSpec)
+    }
+
+    /**
+     * 将生成中的 AI 占位节点原位升级为真实 `.glb` 文件模型节点：
+     * 保留节点 id、最新位置、朝向、悬空高度、缩放与连线；若节点已被删除则绝不复活。
+     */
+    fun upgradeAiPlaceholderToFileModel(
+        doc: CanvasDoc,
+        nodeId: String,
+        vaultRelativePath: String,
+    ): CanvasDoc = CanvasEdits.update(doc, nodeId) { node ->
+        if (node.tabletopModelSource != TabletopModelSpec.SOURCE_AI_PLACEHOLDER) return@update node
+        val oldSpec = node.tabletopModel
+        val prompt = oldSpec?.prompt?.trim()?.takeIf { it.isNotEmpty() } ?: node.text?.trim()?.takeIf { it.isNotEmpty() }
+        val label = oldSpec?.label?.trim()?.takeIf { it.isNotEmpty() } ?: prompt?.take(24)
+        val fileSpec = TabletopModelSpec(
+            source = TabletopModelSpec.SOURCE_FILE,
+            scale = oldSpec?.scale ?: 1.0,
+            prompt = prompt,
+            label = label,
+        )
+        val nextFuan = LinkedHashMap(node.fuan)
+        nextFuan.remove("kind")
+        nextFuan["model"] = fileSpec.toMap()
+        CanvasNode(
+            id = node.id,
+            type = CanvasNode.TYPE_FILE,
+            x = node.x,
+            y = node.y,
+            width = node.width,
+            height = node.height,
+            color = null,
+            text = null,
+            file = vaultRelativePath,
+            fuan = nextFuan,
+            extra = node.extra,
+        )
     }
 
     fun addStroke(doc: CanvasDoc, stroke: TabletopStroke): CanvasDoc =

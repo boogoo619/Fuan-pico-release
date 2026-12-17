@@ -34,12 +34,16 @@ import com.fuan.notes.core.starfield.StarFieldCardDeck
 import com.fuan.notes.core.starfield.StarFieldCardFrame
 import com.fuan.notes.core.starfield.StarFieldCardLayout
 import com.fuan.notes.core.starfield.StarFieldCardSize
+import com.fuan.notes.core.starfield.StarFieldFilter
+import com.fuan.notes.core.starfield.StarFieldFilterMath
 import com.fuan.notes.core.starfield.StarFieldFront
+import com.fuan.notes.core.starfield.StarFieldGraph
 import com.fuan.notes.core.starfield.StarFieldPoseMath
 import com.fuan.notes.core.starfield.StarFieldWrite
 import com.fuan.notes.core.starfield.StarGestureMath
 import com.fuan.notes.core.starfield.StarPinchTarget
 import com.fuan.notes.core.starfield.StarTagFloat
+import com.fuan.notes.core.starfield.StarTagOption
 import com.fuan.notes.core.starfield.StarViewPose
 import com.fuan.notes.core.starfield.V2
 import com.fuan.notes.core.starfield.V3
@@ -96,9 +100,23 @@ class StarFieldController(
     val deck = StarFieldCardDeck()
     var arrangement by mutableStateOf(StarFieldArrangement.FOLDER)
         private set
-    var focusedFolder by mutableStateOf<String?>(null)
+    var activeFilter by mutableStateOf<StarFieldFilter?>(null)
         private set
+    val focusedFolder: String?
+        get() = (activeFilter as? StarFieldFilter.Folder)?.folder
     var folderNames by mutableStateOf<List<String>>(emptyList())
+        private set
+    var tagOptions by mutableStateOf<List<StarTagOption>>(emptyList())
+        private set
+    var timeBounds by mutableStateOf<Pair<Long, Long>?>(null)
+        private set
+    var timeMinLabel by mutableStateOf("")
+        private set
+    var timeMaxLabel by mutableStateOf("")
+        private set
+    var timeCursorProgress by mutableStateOf<Float?>(null)
+        private set
+    var timeCursorLabel by mutableStateOf("")
         private set
     var reflectionText by mutableStateOf<String?>(null)
         private set
@@ -127,7 +145,7 @@ class StarFieldController(
 
     val isAnimatingPose: Boolean get() = poseAnim != null
     val hasFrontOrHighlight: Boolean
-        get() = scene.selected != null || focusedFolder != null || scene.aiRelevance != null || scene.pulledPaths.isNotEmpty()
+        get() = scene.selected != null || activeFilter != null || scene.aiRelevance != null || scene.pulledPaths.isNotEmpty()
 
     val showQuickPrompts: Boolean
         get() = repo.index.notes.isNotEmpty() && ai?.isBusy != true && reflectionText == null && !previewShowing
@@ -150,7 +168,8 @@ class StarFieldController(
     fun start(data: StarFieldData, head: V3, forward: V3, select: String?) {
         dataCache[data.arrangement] = data
         arrangement = data.arrangement
-        folderNames = data.graph.nodes.map { it.folder }.filter { it.isNotEmpty() }.toSortedSet().toList()
+        clearFilter()
+        refreshFilterMetadata(data.graph)
         entryYaw = headingYaw(forward)
         var yaw = entryYaw
         val target = select?.let { data.graph.indexOf[it] }
@@ -178,24 +197,85 @@ class StarFieldController(
         tickCards(now)
     }
 
-    // —— 主题星座聚焦与旋正 ——
+    // —— 主题星座 / 标签 / 时间三态筛选与旋正 ——
 
     fun focusFolder(folder: String?) {
-        val next = if (folder == focusedFolder) null else folder
-        focusedFolder = next
-        scene.focusedFolder = next
-        if (next != null) {
-            select(null)
-            val g = scene.data?.graph ?: return
-            val pts = g.nodes.indices.filter { g.nodes[it].folder == next }.mapNotNull { scene.positions.getOrNull(it) }
-            if (pts.isNotEmpty()) {
-                val centroid = pts.fold(V3.ZERO) { a, p -> a + p } / pts.size.toFloat()
-                val faceYaw = headingYaw(forward())
-                val targetYaw = faceYaw + StarFieldPoseMath.yawToFront(centroid)
-                animatePose(scene.seaPose.copy(yaw = targetYaw), duration = 0.55)
-            }
-            audio?.playSelect(4)
+        val next = if (folder == null || folder == focusedFolder) null else StarFieldFilter.Folder(folder)
+        applyFilter(next)
+    }
+
+    fun focusTag(tagKey: String?) {
+        val cur = (activeFilter as? StarFieldFilter.Tag)?.tagGroup
+        val next = if (tagKey == null || tagKey == cur) null else StarFieldFilter.Tag(tagKey)
+        applyFilter(next)
+    }
+
+    fun scrubTime(progress: Float?) {
+        if (progress == null) {
+            clearFilter()
+            return
         }
+        val p = progress.coerceIn(0f, 1f)
+        timeCursorProgress = p
+        val g = scene.data?.graph
+        timeCursorLabel = if (g != null) StarFieldFilterMath.cursorLabel(g, p) else ""
+        val next = StarFieldFilter.TimeCursor(p)
+        activeFilter = next
+        scene.activeFilter = next
+        if (scene.selected != null) select(null)
+        if (g != null) {
+            StarFieldFilterMath.targetAzimuth(g, scene.positions, next)?.let { az ->
+                rotateToAzimuth(az, duration = 0.22)
+            }
+        }
+    }
+
+    private fun applyFilter(next: StarFieldFilter?) {
+        if (next == null) {
+            clearFilter()
+            return
+        }
+        timeCursorProgress = null
+        timeCursorLabel = ""
+        activeFilter = next
+        scene.activeFilter = next
+        select(null)
+        val g = scene.data?.graph ?: return
+        StarFieldFilterMath.targetAzimuth(g, scene.positions, next)?.let { az ->
+            rotateToAzimuth(az, duration = 0.55)
+        }
+        audio?.playSelect(4)
+    }
+
+    private fun clearFilter() {
+        activeFilter = null
+        scene.activeFilter = null
+        timeCursorProgress = null
+        timeCursorLabel = ""
+    }
+
+    private fun rotateToAzimuth(azimuth: Float, duration: Double = 0.55) {
+        val faceYaw = headingYaw(forward())
+        val targetYaw = faceYaw - azimuth
+        animatePose(scene.seaPose.copy(yaw = targetYaw), duration = duration)
+    }
+
+    private fun refreshFilterMetadata(graph: StarFieldGraph) {
+        folderNames = StarFieldFilterMath.folderOptions(graph)
+        tagOptions = StarFieldFilterMath.tagOptions(graph)
+        val bounds = StarFieldFilterMath.timeBounds(graph)
+        timeBounds = bounds
+        if (bounds != null) {
+            val spanDays = (bounds.second - bounds.first) / 86_400_000L
+            timeMinLabel = StarFieldFilterMath.formatDate(bounds.first, spanDays)
+            timeMaxLabel = StarFieldFilterMath.formatDate(bounds.second, spanDays)
+        } else {
+            val single = graph.nodes.firstOrNull()?.let { StarFieldFilterMath.formatDate(it.created, 0L) } ?: ""
+            timeMinLabel = single
+            timeMaxLabel = single
+        }
+        val cur = timeCursorProgress
+        timeCursorLabel = if (cur != null) StarFieldFilterMath.cursorLabel(graph, cur) else ""
     }
 
     fun rotateToStar(index: Int) {
@@ -558,8 +638,7 @@ class StarFieldController(
         scene.setGathered(null)
         scene.hideFrontGroups()
         scene.titleAngles.clear()
-        focusedFolder = null
-        scene.focusedFolder = null
+        clearFilter()
         scene.select(null, now)
         pause(if (pulled.isEmpty()) 0.4 else StarFieldFront.flightTotal(pulled.size) + 0.05)
     }
@@ -570,7 +649,9 @@ class StarFieldController(
         if (scene.targetArrangement == mode) return
         val current = scene.data ?: return
         arrangement = mode
+        clearFilter()
         val next = dataCache[mode] ?: StarFieldStore.load(current.graph, repo.files, mode).also { dataCache[mode] = it }
+        refreshFilterMetadata(next.graph)
         val pose = StarFieldPoseMath.afterArrangementSwitch(scene.seaPose, head(), entryYaw)
         poseAnim = null
         scene.rebase(pose)
@@ -582,8 +663,7 @@ class StarFieldController(
 
     /** 复位：回到初始星域视角与进入朝向，以当前头的位置重新居中。 */
     fun resetViewNow() {
-        focusedFolder = null
-        scene.focusedFolder = null
+        clearFilter()
         animatePose(StarFieldPoseMath.canopyPose(head(), homeYaw), duration = 0.55)
         scene.resizeHits()
     }
@@ -594,6 +674,8 @@ class StarFieldController(
         val target = StarFieldPoseMath.scaled(scene.seaPose, head(), k, scene.scaleRange())
         animatePose(target)
     }
+
+    fun cancelPoseAnim() { poseAnim = null }
 
     private fun animatePose(target: StarViewPose, duration: Double = 0.38) {
         if (reduceMotion) { scene.seaPose = target; scene.resizeHits(); return }
@@ -613,7 +695,14 @@ class StarFieldController(
         if (fresh.graph.sameShape(current.graph)) return
         dataCache.clear()
         dataCache[fresh.arrangement] = fresh
-        folderNames = fresh.graph.nodes.map { it.folder }.filter { it.isNotEmpty() }.toSortedSet().toList()
+        refreshFilterMetadata(fresh.graph)
+        when (val f = activeFilter) {
+            is StarFieldFilter.Folder -> if (f.folder !in folderNames) clearFilter()
+            is StarFieldFilter.Tag -> if (tagOptions.none { it.key == f.tagGroup }) clearFilter()
+            is StarFieldFilter.TimeCursor -> if (timeBounds == null) clearFilter()
+            null -> Unit
+        }
+        scene.activeFilter = activeFilter
         val keep = scene.selectedPath
         scene.build(fresh, keep, animateEntry = false, now = now)
         deck.sync(fresh.graph.nodes.map { it.path }.toSet())

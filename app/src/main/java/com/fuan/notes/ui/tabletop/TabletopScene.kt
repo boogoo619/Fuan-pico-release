@@ -28,6 +28,7 @@ import com.fuan.notes.core.canvas.tabletopStrokes
 import com.fuan.notes.core.canvas.tabletopVisibleEdges
 import com.fuan.notes.core.canvas.tabletopYaw
 import com.fuan.notes.core.settings.CanvasTheme
+import com.fuan.notes.data.ai.Model3dJobProgress
 import com.fuan.notes.data.stereo.StereoDisplayCache
 import com.pico.spatial.core.container.SpatialViewContent
 import com.pico.spatial.core.ecs.CollisionComponent
@@ -221,7 +222,11 @@ class TabletopScene(
     }
 
     /** 将 [TabletopState] 增量同步到三维 ECS 场景树（主线程调用）。 */
-    fun sync(state: TabletopState, selectionAdjustExpanded: Boolean = false) {
+    fun sync(
+        state: TabletopState,
+        selectionAdjustExpanded: Boolean = false,
+        model3dProgress: Map<String, Model3dJobProgress> = emptyMap(),
+    ) {
         if (isDisposed) return
 
         // 1. 释放上一帧被替换的网格与已无活跃引用的缓存纹理
@@ -294,6 +299,7 @@ class TabletopScene(
             elevOverride = elevOverride,
             yawOverride = yawOverride,
             scaleOverride = scaleOverride,
+            model3dProgress = model3dProgress,
         )
 
         // 7. 同步池化 AttachmentPanel（未用槽位强制 enabled = false）
@@ -621,6 +627,7 @@ class TabletopScene(
         elevOverride: TabletopDragPreview.ElevateNode?,
         yawOverride: TabletopDragPreview.RotateNodeYaw?,
         scaleOverride: TabletopDragPreview.ScaleModel?,
+        model3dProgress: Map<String, Model3dJobProgress>,
     ) {
         val activeIds = HashSet<String>(nodes.size)
         for (node in nodes) {
@@ -668,7 +675,7 @@ class TabletopScene(
                     NodeVisualMetrics(topY = 0.02f, horizontalRadiusM = 0f)
                 }
                 CanvasTabletopKind.MODEL -> {
-                    syncModelNode(state, record, node, view, tone, selected, scaleOverride)
+                    syncModelNode(state, record, node, view, tone, selected, scaleOverride, model3dProgress[node.id])
                 }
                 CanvasTabletopKind.STICKY,
                 CanvasTabletopKind.LABEL,
@@ -828,6 +835,7 @@ class TabletopScene(
         tone: CanvasTone,
         selected: Boolean,
         scaleOverride: TabletopDragPreview.ScaleModel?,
+        jobProgress: Model3dJobProgress?,
     ): NodeVisualMetrics {
         record.clearCardVisual()
         val spec = node.tabletopModel
@@ -844,7 +852,7 @@ class TabletopScene(
 
         return when (source) {
             TabletopModelSpec.SOURCE_FILE -> syncFileModelNode(state, record, node, userScale, view, tone, selected)
-            TabletopModelSpec.SOURCE_AI_PLACEHOLDER -> syncAiPlaceholderNode(record, node, spec, userScale, view, tone, selected)
+            TabletopModelSpec.SOURCE_AI_PLACEHOLDER -> syncAiPlaceholderNode(record, node, spec, userScale, view, tone, selected, jobProgress)
             else -> syncPresetModelNode(record, node, spec, userScale, view, tone, selected)
         }
     }
@@ -903,6 +911,7 @@ class TabletopScene(
         view: TabletopView,
         tone: CanvasTone,
         selected: Boolean,
+        jobProgress: Model3dJobProgress?,
     ): NodeVisualMetrics {
         record.clearLoadedModel()
         record.clearErrorPlaque()
@@ -918,13 +927,24 @@ class TabletopScene(
         crystal.setTransform(scale = Vector3(scale, scale, scale))
 
         val prompt = spec?.prompt?.takeIf { it.isNotBlank() } ?: node.text.orEmpty()
+        val effStatus = jobProgress?.status ?: spec?.status
+        val effProgress = jobProgress?.progress ?: 0
+        val effError = jobProgress?.error ?: spec?.error
+        // 进度按 5% 分桶，避免频繁生成零碎纹理
+        val bucketedPct = if (effStatus == TabletopModelSpec.STATUS_GENERATING) (effProgress / 5) * 5 else 0
         record.syncModelPlaque(
-            key = "aiPlaque:${node.id}:$prompt:$tone:$selected",
+            key = "aiPlaque:${node.id}:$prompt:$effStatus:$bucketedPct:$effError:$tone:$selected",
             zOffset = 0.082f * scale,
             yOffset = 0.036f * scale,
             scaleFactor = scale.coerceIn(0.6f, 2.2f),
         ) {
-            TabletopRasterizer.rasterizeAiPlaceholderPlaque(prompt, tone)
+            TabletopRasterizer.rasterizeAiPlaceholderPlaque(
+                prompt = prompt,
+                tone = tone,
+                status = effStatus,
+                progress = bucketedPct,
+                error = effError,
+            )
         }
 
         val hitW = 0.14f * scale
@@ -1751,7 +1771,7 @@ class TabletopScene(
                 )
             } else {
                 val headerDepth = min(0.060f, heightM * 0.30f)
-                val rim = 0.022f
+                val rim = 0.032f
                 val halfW = widthM * 0.5f
                 val halfD = heightM * 0.5f
                 val cy = 0.001f
@@ -1877,12 +1897,12 @@ class TabletopScene(
                                 val sx = arcRadius * sin(rad).toFloat()
                                 val sz = arcRadius * cos(rad).toFloat()
                                 add(
-                                    ShapeResource.createSphere(0.024f)
+                                    ShapeResource.createSphere(0.032f)
                                         .offsetByTranslation(Vector3(sx, 0.006f, sz)),
                                 )
                             }
                             add(
-                                ShapeResource.createSphere(0.018f)
+                                ShapeResource.createSphere(0.024f)
                                     .offsetByTranslation(Vector3(0f, 0.006f, 0.114f)),
                             )
                         },
@@ -1915,7 +1935,7 @@ class TabletopScene(
                     components.set(ModelComponent(meshResources.scaleHandleMesh, scaleMat))
                     components.set(
                         CollisionComponent(
-                            listOf(ShapeResource.createSphere(0.034f)),
+                            listOf(ShapeResource.createSphere(0.044f)),
                             PhysicsMaterialResource(),
                         ),
                     )

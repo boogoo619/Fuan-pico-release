@@ -1,12 +1,12 @@
 package com.fuan.notes.ui.camera
 
-import android.app.Activity
-import android.content.Context
-import android.content.ContextWrapper
 import android.graphics.Bitmap
-import android.os.Handler
-import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
+import com.fuan.notes.ui.common.BackDebounce
+import com.fuan.notes.ui.common.SpatialBackHandler
+import com.fuan.notes.ui.common.findActivity
+import com.fuan.notes.ui.theme.FuanColors
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -14,6 +14,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -54,6 +55,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -62,6 +65,13 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -76,6 +86,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.fuan.notes.app.Fuan
+import com.fuan.notes.core.stereo.CameraControllerTriggerArbiter
 import com.fuan.notes.core.stereo.CameraPalmMath
 import com.fuan.notes.core.stereo.CameraPinchShutterController
 import com.fuan.notes.core.stereo.CaptureCompletionEvent
@@ -95,6 +106,7 @@ import com.fuan.notes.data.stereo.StereoDisplayCacheKey
 import com.fuan.notes.ui.common.FuanIcons
 import com.fuan.notes.ui.common.FuanMotion
 import com.fuan.notes.ui.common.rememberReduceMotion
+import com.fuan.notes.ui.starfield.StarFieldControllerMath
 import com.pico.spatial.core.ecs.AnchorComponent
 import com.pico.spatial.core.ecs.AnchorEntity
 import com.pico.spatial.core.ecs.Entity
@@ -149,9 +161,11 @@ import java.lang.ref.WeakReference
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.math.tan
@@ -162,9 +176,6 @@ private enum class StagePreviewTab(val label: String) {
     STEREO("立体"),
     PLANE("平面"),
 }
-
-private val EmeraldLevel = Color(0xFF34D399)
-private val AmberWarn = Color(0xFFFBBF24)
 
 /**
  * 生产版纯透视全空间双目取景场：
@@ -234,6 +245,23 @@ private fun CameraStageContent(sessionId: Long) {
     var previewShotId by remember { mutableStateOf<String?>(null) }
     var previewTab by remember { mutableStateOf(StagePreviewTab.STEREO) }
     var previewPlacementPending by remember { mutableStateOf(false) }
+    var previewPlaneScale by remember(previewShotId, previewTab) { mutableFloatStateOf(1f) }
+    var previewPlaneOffset by remember(previewShotId, previewTab) { mutableStateOf(Offset.Zero) }
+
+    val applyPreviewPlaneScale: (Float) -> Unit = { rawScale ->
+        val clamped = rawScale.coerceIn(1f, 4f)
+        previewPlaneScale = clamped
+        if (clamped <= 1.01f) previewPlaneOffset = Offset.Zero
+    }
+
+    val deleteActivePreviewShot: () -> Unit = {
+        val activeIdx = shots.indexOfFirst { it.id == previewShotId }
+        if (activeIdx >= 0) {
+            val removed = shots.removeAt(activeIdx)
+            if (!removed.thumbnail.isRecycled) removed.thumbnail.recycle()
+            previewShotId = if (shots.isEmpty()) null else shots[activeIdx.coerceAtMost(shots.lastIndex)].id
+        }
+    }
 
     var headRollDeg by remember { mutableFloatStateOf(0f) }
     var headPitchDeg by remember { mutableFloatStateOf(0f) }
@@ -253,8 +281,21 @@ private fun CameraStageContent(sessionId: Long) {
     }
 
     val pinchController = remember { CameraPinchShutterController() }
+    val triggerArbiter = remember { CameraControllerTriggerArbiter() }
+    val backDebounce = remember { BackDebounce(200L) }
+    val camFocusRequester = remember { FocusRequester() }
     val startNanos = remember { System.nanoTime() }
     val clockSec = remember { { (System.nanoTime() - startNanos) / 1e9 } }
+    val onPanelPointerShared: (Boolean) -> Unit = { active ->
+        val t = clockSec()
+        pinchController.onPanelPointerEvent(t, active)
+        triggerArbiter.onPanelPointerEvent(t, active)
+    }
+    val onUiActionShared: () -> Unit = {
+        val t = clockSec()
+        pinchController.onUiButtonAction(t)
+        triggerArbiter.onUiButtonAction(t)
+    }
 
     LaunchedEffect(exitConfirmArmed, shots.size) {
         if (!exitConfirmArmed) return@LaunchedEffect
@@ -443,9 +484,11 @@ private fun CameraStageContent(sessionId: Long) {
                             commitCompleted = true
                             clearStagedShots()
                             closeStageAfterRestore()
+                        } catch (t: kotlinx.coroutines.CancellationException) {
+                            throw t
                         } catch (t: Throwable) {
                             Log.e(TAG, "保存立体照片失败", t)
-                            stageError = t.message ?: "保存立体照片失败"
+                            stageError = "保存立体照片失败，请稍后重试"
                             isCommitting = false
                         }
                     }
@@ -486,14 +529,40 @@ private fun CameraStageContent(sessionId: Long) {
                         } else {
                             lowLightNoticeVisible = false
                         }
+                    } catch (t: kotlinx.coroutines.CancellationException) {
+                        throw t
                     } catch (t: Throwable) {
                         Log.e(TAG, "双目拍摄失败", t)
-                        stageError = t.message ?: "拍摄失败，请确认已在 PICO 真机运行并授予相机权限"
+                        val msg = t.message?.takeIf {
+                            it.isNotBlank() &&
+                                !it.contains("SpatialML", ignoreCase = true) &&
+                                !it.contains("debug.fuan", ignoreCase = true) &&
+                                !it.contains("PICO 真机") &&
+                                !it.contains("Exception")
+                        }
+                        stageError = msg ?: "无法启动立体相机，请检查相机权限后重试"
                     } finally {
                         isCapturing = false
                     }
                 }
             }
+        }
+    }
+
+    val handleCameraBack: () -> Unit = {
+        when {
+            previewShotId != null -> previewShotId = null
+            countdownSec != null -> cancelCountdownOrCapture()
+            shots.isEmpty() || exitConfirmArmed -> {
+                exitConfirmArmed = false
+                exitWithoutCommit()
+            }
+            else -> exitConfirmArmed = true
+        }
+    }
+    SpatialBackHandler(enabled = !exiting) {
+        if (backDebounce.tryConsume(SystemClock.uptimeMillis())) {
+            handleCameraBack()
         }
     }
 
@@ -560,9 +629,9 @@ private fun CameraStageContent(sessionId: Long) {
                 isCommitting = isCommitting,
                 shotCount = shots.size,
                 exitConfirmArmed = exitConfirmArmed,
-                onPanelPointer = { active -> pinchController.onPanelPointerEvent(clockSec(), active) },
+                onPanelPointer = onPanelPointerShared,
                 onExitClick = {
-                    pinchController.onUiButtonAction(clockSec())
+                    onUiActionShared()
                     if (shots.isEmpty() || exitConfirmArmed) {
                         exitConfirmArmed = false
                         exitWithoutCommit()
@@ -571,22 +640,22 @@ private fun CameraStageContent(sessionId: Long) {
                     }
                 },
                 onSelectMode = { mode ->
-                    pinchController.onUiButtonAction(clockSec())
+                    onUiActionShared()
                     exitConfirmArmed = false
                     captureMode = mode
                 },
                 onShutter = {
-                    pinchController.onUiButtonAction(clockSec())
+                    onUiActionShared()
                     exitConfirmArmed = false
                     if (countdownSec != null) cancelCountdownOrCapture() else triggerShutter()
                 },
                 onToggleTimer = {
-                    pinchController.onUiButtonAction(clockSec())
+                    onUiActionShared()
                     exitConfirmArmed = false
                     timerEnabled = !timerEnabled
                 },
                 onCommit = {
-                    pinchController.onUiButtonAction(clockSec())
+                    onUiActionShared()
                     exitConfirmArmed = false
                     commitAndExit()
                 },
@@ -599,9 +668,9 @@ private fun CameraStageContent(sessionId: Long) {
             if (shots.isNotEmpty()) {
                 SessionThumbnailStrip(
                     shots = shots,
-                    onPanelPointer = { active -> pinchController.onPanelPointerEvent(clockSec(), active) },
+                    onPanelPointer = onPanelPointerShared,
                     onSelectShot = { shot ->
-                        pinchController.onUiButtonAction(clockSec())
+                        onUiActionShared()
                         exitConfirmArmed = false
                         previewTab = StagePreviewTab.STEREO
                         previewPlacementPending = true
@@ -623,24 +692,26 @@ private fun CameraStageContent(sessionId: Long) {
                     currentIndex = activeIndex,
                     totalCount = shots.size,
                     tab = previewTab,
-                    onPanelPointer = { active -> pinchController.onPanelPointerEvent(clockSec(), active) },
+                    planeScale = previewPlaneScale,
+                    planeOffset = previewPlaneOffset,
+                    onPlaneScaleChange = applyPreviewPlaneScale,
+                    onPlaneOffsetChange = { previewPlaneOffset = it },
+                    onPanelPointer = onPanelPointerShared,
                     onTabChange = { previewTab = it },
                     onPrev = {
-                        pinchController.onUiButtonAction(clockSec())
+                        onUiActionShared()
                         if (activeIndex > 0) previewShotId = shots[activeIndex - 1].id
                     },
                     onNext = {
-                        pinchController.onUiButtonAction(clockSec())
+                        onUiActionShared()
                         if (activeIndex < shots.lastIndex) previewShotId = shots[activeIndex + 1].id
                     },
                     onDelete = {
-                        pinchController.onUiButtonAction(clockSec())
-                        val removed = shots.removeAt(activeIndex)
-                        if (!removed.thumbnail.isRecycled) removed.thumbnail.recycle()
-                        previewShotId = if (shots.isEmpty()) null else shots[activeIndex.coerceAtMost(shots.lastIndex)].id
+                        onUiActionShared()
+                        deleteActivePreviewShot()
                     },
                     onKeep = {
-                        pinchController.onUiButtonAction(clockSec())
+                        onUiActionShared()
                         previewShotId = null
                     },
                 )
@@ -648,41 +719,15 @@ private fun CameraStageContent(sessionId: Long) {
         }
     }
 
-    // 追踪器：HMD + 手部追踪 + 手柄（A/X 触发快门，B/Y 关闭预览或退出）
+    // 追踪器：HMD + 手部追踪 + 手柄（无锁原子快照交由 VSync 循环消费，对齐手部仲裁与摇杆）
     val hmd = remember { HMDTrackingProvider() }
     val hands = remember { HandTrackingProvider() }
     val controllers = remember { ControllerTrackingProvider() }
-    val mainHandler = remember { Handler(Looper.getMainLooper()) }
-    var prevAction by remember { mutableStateOf<ControllerActionData?>(null) }
+    val latestControllerAction = remember { AtomicReference<ControllerActionData?>(null) }
 
     val controllerListener = remember {
         ControllerTrackingProvider.ControllerActionListener { action ->
-            val prev = prevAction
-            val aDown = !(prev?.right?.aButtonPressed ?: false) && action.right.aButtonPressed
-            val xDown = !(prev?.left?.xButtonPressed ?: false) && action.left.xButtonPressed
-            val bDown = !(prev?.right?.bButtonPressed ?: false) && action.right.bButtonPressed
-            val yDown = !(prev?.left?.yButtonPressed ?: false) && action.left.yButtonPressed
-            prevAction = action
-            if (aDown || xDown || bDown || yDown) {
-                mainHandler.post {
-                    if (runtimeTornDown || exiting) return@post
-                    if (bDown || yDown) {
-                        if (previewShotId != null) {
-                            previewShotId = null
-                        } else if (shots.isEmpty() || exitConfirmArmed) {
-                            exitConfirmArmed = false
-                            exitWithoutCommit()
-                        } else {
-                            exitConfirmArmed = true
-                        }
-                    } else if (aDown || xDown) {
-                        if (previewShotId == null) {
-                            exitConfirmArmed = false
-                            if (countdownSec != null) cancelCountdownOrCapture() else triggerShutter()
-                        }
-                    }
-                }
-            }
+            latestControllerAction.set(action)
         }
     }
 
@@ -699,9 +744,101 @@ private fun CameraStageContent(sessionId: Long) {
             hmd.stop()
         }
     }
+    LaunchedEffect(Unit) {
+        runCatching { camFocusRequester.requestFocus() }
+    }
 
     var root by remember { mutableStateOf<Entity?>(null) }
 
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .focusRequester(camFocusRequester)
+            .focusable()
+            .onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown || exiting || runtimeTornDown) return@onPreviewKeyEvent false
+                val hasCmd = event.isMetaPressed || event.isCtrlPressed
+                when (event.key) {
+                    Key.Escape -> {
+                        if (backDebounce.tryConsume(SystemClock.uptimeMillis())) {
+                            handleCameraBack()
+                        }
+                        true
+                    }
+                    else -> if (previewShotId == null) {
+                        when (event.key) {
+                            Key.Spacebar -> {
+                                exitConfirmArmed = false
+                                if (countdownSec != null) cancelCountdownOrCapture() else triggerShutter()
+                                true
+                            }
+                            Key.Enter, Key.NumPadEnter -> {
+                                if (hasCmd && shots.isNotEmpty() && !isCommitting) {
+                                    exitConfirmArmed = false
+                                    commitAndExit()
+                                } else {
+                                    exitConfirmArmed = false
+                                    if (countdownSec != null) cancelCountdownOrCapture() else triggerShutter()
+                                }
+                                true
+                            }
+                            Key.M -> {
+                                exitConfirmArmed = false
+                                captureMode = if (captureMode == StereoCaptureMode.SCENE) {
+                                    StereoCaptureMode.DOCUMENT
+                                } else {
+                                    StereoCaptureMode.SCENE
+                                }
+                                true
+                            }
+                            Key.T -> {
+                                exitConfirmArmed = false
+                                timerEnabled = !timerEnabled
+                                true
+                            }
+                            else -> false
+                        }
+                    } else {
+                        val activeIdx = shots.indexOfFirst { it.id == previewShotId }
+                        when (event.key) {
+                            Key.DirectionLeft -> {
+                                if (activeIdx > 0) previewShotId = shots[activeIdx - 1].id
+                                true
+                            }
+                            Key.DirectionRight -> {
+                                if (activeIdx in 0 until shots.lastIndex) previewShotId = shots[activeIdx + 1].id
+                                true
+                            }
+                            Key.Delete, Key.Backspace -> {
+                                deleteActivePreviewShot()
+                                true
+                            }
+                            Key.S -> {
+                                previewTab = if (previewTab == StagePreviewTab.STEREO) StagePreviewTab.PLANE else StagePreviewTab.STEREO
+                                true
+                            }
+                            Key.Spacebar, Key.Enter, Key.NumPadEnter -> {
+                                previewShotId = null
+                                true
+                            }
+                            Key.Equals, Key.Plus, Key.NumPadAdd -> {
+                                if (previewTab == StagePreviewTab.PLANE) applyPreviewPlaneScale(previewPlaneScale * 1.25f)
+                                true
+                            }
+                            Key.Minus, Key.NumPadSubtract -> {
+                                if (previewTab == StagePreviewTab.PLANE) applyPreviewPlaneScale(previewPlaneScale / 1.25f)
+                                true
+                            }
+                            Key.Zero -> {
+                                if (previewTab == StagePreviewTab.PLANE) applyPreviewPlaneScale(1f)
+                                true
+                            }
+                            else -> false
+                        }
+                    }
+                }
+            },
+    ) {
     SpatialView(modifier = Modifier.fillMaxSize()) { content, _ ->
         val origin = Entity().apply { setName("fuan.cam.root") }
         content.addEntity(origin)
@@ -747,11 +884,16 @@ private fun CameraStageContent(sessionId: Long) {
         origin.addChild(previewEntity)
         root = origin
     }
+    }
 
     // 逐帧姿态、手部追踪盲捏仲裁与可见性同步循环
     LaunchedEffect(root) {
         val origin = root ?: return@LaunchedEffect
-        pinchController.reset(clockSec())
+        val nowStart = clockSec()
+        pinchController.reset(nowStart)
+        triggerArbiter.reset()
+        var prevCtrlAct: ControllerActionData? = null
+        var lastPreviewSwitchAtSec = -1.0
 
         var firstPose = hmd.latestData?.hmdPose
         val deadline = System.nanoTime() + 2_000_000_000L
@@ -876,6 +1018,85 @@ private fun CameraStageContent(sessionId: Long) {
                 if (countdownSec != null) cancelCountdownOrCapture() else triggerShutter()
             }
 
+            // 手柄输入消费（与手部盲捏共用预览/快门防误触，A 盲拍/保留，X 定时/删除，L-Grip 切模式，R-Grip 完成保存，R-Trigger 90ms 仲裁盲拍）
+            val ctrlAct = latestControllerAction.get()
+            if (ctrlAct != null && !runtimeTornDown && !exiting) {
+                val nowSecCtrl = clockSec()
+                val prevC = prevCtrlAct
+                val aDown = !(prevC?.right?.aButtonPressed ?: false) && ctrlAct.right.aButtonPressed
+                val xDown = !(prevC?.left?.xButtonPressed ?: false) && ctrlAct.left.xButtonPressed
+                val bDown = !(prevC?.right?.bButtonPressed ?: false) && ctrlAct.right.bButtonPressed
+                val yDown = !(prevC?.left?.yButtonPressed ?: false) && ctrlAct.left.yButtonPressed
+                val lGripDown = !(prevC?.left?.gripPressed ?: false) && ctrlAct.left.gripPressed
+                val rGripDown = !(prevC?.right?.gripPressed ?: false) && ctrlAct.right.gripPressed
+                prevCtrlAct = ctrlAct
+
+                if (bDown || yDown) {
+                    if (backDebounce.tryConsume(SystemClock.uptimeMillis())) {
+                        handleCameraBack()
+                    }
+                } else if (aDown) {
+                    if (previewShotId != null) {
+                        previewShotId = null
+                    } else {
+                        exitConfirmArmed = false
+                        if (countdownSec != null) cancelCountdownOrCapture() else triggerShutter()
+                    }
+                } else if (xDown) {
+                    if (previewShotId != null) {
+                        deleteActivePreviewShot()
+                    } else {
+                        exitConfirmArmed = false
+                        timerEnabled = !timerEnabled
+                    }
+                }
+
+                if (lGripDown && previewShotId == null) {
+                    exitConfirmArmed = false
+                    captureMode = if (captureMode == StereoCaptureMode.SCENE) {
+                        StereoCaptureMode.DOCUMENT
+                    } else {
+                        StereoCaptureMode.SCENE
+                    }
+                }
+                if (rGripDown && previewShotId == null && shots.isNotEmpty() && !isCommitting) {
+                    exitConfirmArmed = false
+                    commitAndExit()
+                }
+
+                val rTriggerFired = triggerArbiter.update(
+                    nowSec = nowSecCtrl,
+                    triggerPressed = ctrlAct.right.triggerPressed,
+                    blocked = exiting || isCommitting || isCapturing || previewShotId != null,
+                )
+                if (rTriggerFired) {
+                    exitConfirmArmed = false
+                    if (countdownSec != null) cancelCountdownOrCapture() else triggerShutter()
+                }
+
+                if (previewShotId != null) {
+                    val rx = StarFieldControllerMath.applyDeadzone(ctrlAct.right.thumbstickValue.x)
+                    val ry = StarFieldControllerMath.applyDeadzone(ctrlAct.right.thumbstickValue.y) *
+                        StarFieldControllerMath.STICK_Y_SIGN
+                    if (abs(rx) > 0.55f && (nowSecCtrl - lastPreviewSwitchAtSec) >= 0.35) {
+                        val activeIdx = shots.indexOfFirst { it.id == previewShotId }
+                        if (rx < 0f && activeIdx > 0) {
+                            previewShotId = shots[activeIdx - 1].id
+                            lastPreviewSwitchAtSec = nowSecCtrl
+                        } else if (rx > 0f && activeIdx in 0 until shots.lastIndex) {
+                            previewShotId = shots[activeIdx + 1].id
+                            lastPreviewSwitchAtSec = nowSecCtrl
+                        }
+                    }
+                    if (previewTab == StagePreviewTab.PLANE && ry != 0f) {
+                        applyPreviewPlaneScale(previewPlaneScale * exp(ry * 1.1f * dtSec))
+                    }
+                }
+            } else {
+                prevCtrlAct = null
+                triggerArbiter.reset()
+            }
+
             val activeShot = previewShotId?.let { id -> shots.firstOrNull { it.id == id } }
             val showPreview = activeShot != null
             if (previewShotId != null && activeShot == null) {
@@ -888,12 +1109,6 @@ private fun CameraStageContent(sessionId: Long) {
             if (previewEntity.selfEnabled != showPreview) previewEntity.enabled = showPreview
         }
     }
-}
-
-private tailrec fun Context.findActivity(): Activity? = when (this) {
-    is Activity -> this
-    is ContextWrapper -> baseContext.findActivity()
-    else -> null
 }
 
 private fun Modifier.trackCameraPanelPointer(onActiveChange: (Boolean) -> Unit): Modifier =
@@ -997,7 +1212,7 @@ private fun ViewfinderReticleOverlay(
             val stroke = 3.dp.toPx()
             val baseBracketColor = lerp(
                 Color.White.copy(alpha = 0.88f),
-                EmeraldLevel.copy(alpha = 0.92f),
+                FuanColors.SuccessDark.copy(alpha = 0.92f),
                 docFraction,
             )
             val bracketColor = lerp(baseBracketColor, Color.White, pulseFraction)
@@ -1017,8 +1232,8 @@ private fun ViewfinderReticleOverlay(
             // 2. 头部水平仪（视线中央 0° 净空；大幅俯拍桌面时平滑淡出，避免遮挡文字）
             if (levelAlpha > 0.01f) {
                 val baseLineColor = when {
-                    isLevel -> EmeraldLevel
-                    isUnsteady -> AmberWarn
+                    isLevel -> FuanColors.SuccessDark
+                    isUnsteady -> FuanColors.WarningDark
                     else -> Color.White.copy(alpha = 0.86f)
                 }
                 val lineColor = baseLineColor.copy(alpha = baseLineColor.alpha * levelAlpha)
@@ -1076,7 +1291,7 @@ private fun ViewfinderReticleOverlay(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(14.dp))
-                        .background(Color(0xCC7F1D1D))
+                        .background(FuanColors.DangerSurfaceDark)
                         .padding(horizontal = 14.dp, vertical = 6.dp),
                 ) {
                     Text(errorText, color = Color.White, fontSize = 13.sp)
@@ -1090,7 +1305,7 @@ private fun ViewfinderReticleOverlay(
                         .background(Color.Black.copy(alpha = 0.50f))
                         .padding(horizontal = 10.dp, vertical = 3.dp),
                 ) {
-                    Text("光线偏暗，建议补光", color = AmberWarn, fontSize = 12.sp)
+                    Text("光线偏暗，建议补光", color = FuanColors.WarningDark, fontSize = 12.sp)
                 }
             }
 
@@ -1102,7 +1317,7 @@ private fun ViewfinderReticleOverlay(
                         .background(Color.Black.copy(alpha = 0.50f))
                         .padding(horizontal = 10.dp, vertical = 3.dp),
                 ) {
-                    Text("头部移动较快，请保持平稳", color = AmberWarn, fontSize = 12.sp)
+                    Text("头部移动较快，请保持平稳", color = FuanColors.WarningDark, fontSize = 12.sp)
                 }
             }
 
@@ -1162,7 +1377,7 @@ private fun FloatingShutterBar(
                     onClick = onExitClick,
                     enabled = !isCommitting,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = if (confirmingExit) Color(0xCC991B1B) else Color.White.copy(alpha = 0.14f),
+                        containerColor = if (confirmingExit) FuanColors.DangerSurfaceDark else Color.White.copy(alpha = 0.14f),
                         contentColor = Color.White,
                     ),
                     modifier = Modifier.semantics {
@@ -1208,7 +1423,7 @@ private fun FloatingShutterBar(
                         .border(3.dp, Color.White, CircleShape)
                         .padding(4.dp)
                         .clip(CircleShape)
-                        .background(if (countdownSec != null) AmberWarn else Color.White)
+                        .background(if (countdownSec != null) FuanColors.WarningDark else Color.White)
                         .spatialHoverEffect()
                         .semantics { contentDescription = "拍摄快门" }
                         .clickable(enabled = !isCapturing && !isCommitting) { onShutter() },
@@ -1225,8 +1440,8 @@ private fun FloatingShutterBar(
                     onClick = onToggleTimer,
                     enabled = !isCommitting,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = if (timerEnabled) AmberWarn.copy(alpha = 0.30f) else Color.White.copy(alpha = 0.14f),
-                        contentColor = if (timerEnabled) AmberWarn else Color.White.copy(alpha = 0.78f),
+                        containerColor = if (timerEnabled) FuanColors.WarningDark.copy(alpha = 0.30f) else Color.White.copy(alpha = 0.14f),
+                        contentColor = if (timerEnabled) FuanColors.WarningDark else Color.White.copy(alpha = 0.78f),
                     ),
                     modifier = Modifier.semantics { contentDescription = "3秒倒计时" },
                 ) {
@@ -1240,10 +1455,12 @@ private fun FloatingShutterBar(
                     onClick = onCommit,
                     enabled = canCommit,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = if (canCommit) EmeraldLevel else Color.White.copy(alpha = 0.10f),
-                        contentColor = if (canCommit) Color.Black else Color.White.copy(alpha = 0.42f),
+                        containerColor = if (canCommit) FuanColors.PrimaryActionFill else Color.White.copy(alpha = 0.10f),
+                        contentColor = if (canCommit) FuanColors.OnPrimaryAction else Color.White.copy(alpha = 0.42f),
                     ),
-                    modifier = Modifier.semantics { contentDescription = "完成拍摄" },
+                    modifier = Modifier
+                        .then(if (canCommit) Modifier.vibrantEffect(Vibrant.None) else Modifier)
+                        .semantics { contentDescription = "完成拍摄" },
                 ) {
                     Text(if (shotCount > 0) "完成 ($shotCount)" else "完成", maxLines = 1)
                 }
@@ -1327,6 +1544,10 @@ private fun WorldLockedPreviewCard(
     currentIndex: Int,
     totalCount: Int,
     tab: StagePreviewTab,
+    planeScale: Float,
+    planeOffset: Offset,
+    onPlaneScaleChange: (Float) -> Unit,
+    onPlaneOffsetChange: (Offset) -> Unit,
     onPanelPointer: (Boolean) -> Unit,
     onTabChange: (StagePreviewTab) -> Unit,
     onPrev: () -> Unit,
@@ -1349,8 +1570,6 @@ private fun WorldLockedPreviewCard(
         }
     }
 
-    var planeScale by remember(shot.id, tab) { mutableFloatStateOf(1f) }
-    var planeOffset by remember(shot.id, tab) { mutableStateOf(Offset.Zero) }
     val d = shot.metadata
 
     Column(
@@ -1358,7 +1577,7 @@ private fun WorldLockedPreviewCard(
             .fillMaxSize()
             .clip(RoundedCornerShape(28.dp))
             .backgroundMaterial(style = Material.Thick)
-            .background(Color(0xB8101216))
+            .background(FuanColors.CameraPreviewCardBg)
             .trackCameraPanelPointer(onPanelPointer)
             .padding(22.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1448,10 +1667,10 @@ private fun WorldLockedPreviewCard(
                                     detectTapGestures(
                                         onDoubleTap = {
                                             if (planeScale > 1.05f) {
-                                                planeScale = 1f
-                                                planeOffset = Offset.Zero
+                                                onPlaneScaleChange(1f)
+                                                onPlaneOffsetChange(Offset.Zero)
                                             } else {
-                                                planeScale = 2.2f
+                                                onPlaneScaleChange(2.2f)
                                             }
                                         },
                                     )
@@ -1459,11 +1678,27 @@ private fun WorldLockedPreviewCard(
                                 .pointerInput(shot.id) {
                                     detectTransformGestures { _, pan, zoom, _ ->
                                         val nextScale = (planeScale * zoom).coerceIn(1f, 4f)
-                                        planeScale = nextScale
-                                        planeOffset = if (nextScale <= 1.01f) {
-                                            Offset.Zero
-                                        } else {
-                                            planeOffset + pan
+                                        onPlaneScaleChange(nextScale)
+                                        onPlaneOffsetChange(
+                                            if (nextScale <= 1.01f) {
+                                                Offset.Zero
+                                            } else {
+                                                planeOffset + pan
+                                            },
+                                        )
+                                    }
+                                }
+                                .pointerInput(shot.id) {
+                                    awaitPointerEventScope {
+                                        while (true) {
+                                            val ev = awaitPointerEvent(PointerEventPass.Main)
+                                            if (ev.type == PointerEventType.Scroll) {
+                                                val dy = ev.changes.firstOrNull()?.scrollDelta?.y ?: 0f
+                                                if (abs(dy) > 1e-4f) {
+                                                    onPlaneScaleChange(planeScale * exp(-dy * 0.14f))
+                                                    ev.changes.forEach { it.consume() }
+                                                }
+                                            }
                                         }
                                     }
                                 },
@@ -1482,6 +1717,33 @@ private fun WorldLockedPreviewCard(
                                         translationY = planeOffset.y
                                     },
                             )
+                            Row(
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(10.dp)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(Color.Black.copy(alpha = 0.58f))
+                                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Button(
+                                    onClick = { onPlaneScaleChange(planeScale / 1.25f) },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = Color.White.copy(alpha = 0.14f),
+                                        contentColor = Color.White,
+                                    ),
+                                    modifier = Modifier.semantics { contentDescription = "缩小平面预览" },
+                                ) { Text("−", fontSize = 15.sp, fontWeight = FontWeight.Bold) }
+                                Button(
+                                    onClick = { onPlaneScaleChange(planeScale * 1.25f) },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = Color.White.copy(alpha = 0.14f),
+                                        contentColor = Color.White,
+                                    ),
+                                    modifier = Modifier.semantics { contentDescription = "放大平面预览" },
+                                ) { Text("+", fontSize = 15.sp, fontWeight = FontWeight.Bold) }
+                            }
                         }
                     } else {
                         Text("正在加载平面视图…", color = Color.White.copy(alpha = 0.72f))
@@ -1502,7 +1764,7 @@ private fun WorldLockedPreviewCard(
                 fontSize = 13.sp,
             )
             if (shot.isLowLight) {
-                Text("光线偏暗，建议补光", color = AmberWarn, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text("光线偏暗，建议补光", color = FuanColors.WarningDark, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             }
         }
 
@@ -1563,10 +1825,12 @@ private fun WorldLockedPreviewCard(
                 Button(
                     onClick = onKeep,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = EmeraldLevel,
-                        contentColor = Color.Black,
+                        containerColor = FuanColors.PrimaryActionFill,
+                        contentColor = FuanColors.OnPrimaryAction,
                     ),
-                    modifier = Modifier.semantics { contentDescription = "保留并继续拍摄" },
+                    modifier = Modifier
+                        .vibrantEffect(Vibrant.None)
+                        .semantics { contentDescription = "保留并继续拍摄" },
                 ) { Text("保留") }
             }
         }

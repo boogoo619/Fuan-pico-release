@@ -49,6 +49,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onSizeChanged
@@ -66,6 +68,7 @@ import com.fuan.notes.app.Fuan
 import com.fuan.notes.ui.common.FuanIcons
 import com.fuan.notes.ui.common.FuanMotion
 import com.fuan.notes.ui.common.onSecondaryClick
+import com.fuan.notes.ui.theme.FuanColors
 import com.fuan.notes.ui.common.rememberReduceMotion
 import com.fuan.notes.ui.note.WindowChromePalette
 import com.pico.spatial.ui.design.HorizontalDivider
@@ -189,6 +192,22 @@ fun TabBar(
             Modifier
                 .weight(1f)
                 .height(TabBarMetrics.RowHeight)
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val ev = awaitPointerEvent(PointerEventPass.Main)
+                            if (ev.type == PointerEventType.Scroll) {
+                                val change = ev.changes.firstOrNull() ?: continue
+                                val dy = change.scrollDelta.y
+                                val dx = change.scrollDelta.x
+                                if (abs(dx) < 1e-4f && abs(dy) > 1e-4f && scroll.maxValue > 0) {
+                                    scroll.dispatchRawDelta(dy * 64f)
+                                    ev.changes.forEach { it.consume() }
+                                }
+                            }
+                        }
+                    }
+                }
                 .onSizeChanged { viewportWidthPx = it.width.toFloat() },
         ) {
             val count = state.tabs.size.coerceAtLeast(1)
@@ -658,13 +677,13 @@ private fun ElevatedTabOverlay(
     val pillShape = RoundedCornerShape(TabBarMetrics.RowHeight / 2)
     val fill = when {
         isCurrent -> palette.tabActiveFill
-        palette.isDark -> Color(0xFF34343B)
-        else -> Color(0xFFEAEAEF)
+        palette.isDark -> FuanColors.ElevatedTabDark
+        else -> FuanColors.ElevatedTabLight
     }
     val textColor = when {
         isCurrent -> palette.tabActiveText
         palette.isDark -> Color.White
-        else -> Color(0xFF1C1C1F)
+        else -> FuanColors.InkBlack
     }
     val elevatedBorder = if (palette.isDark) Color.White.copy(alpha = 0.42f) else Color.White.copy(alpha = 0.95f)
 
@@ -827,7 +846,7 @@ private fun BarButton(
                     .padding(top = 6.dp, end = 6.dp)
                     .size(6.dp)
                     .clip(CircleShape)
-                    .background(Color(0xFF06B6D4), CircleShape)
+                    .background(FuanColors.aiAccent(palette.isDark), CircleShape)
                     .vibrantEffect(Vibrant.None),
             )
         }
@@ -884,7 +903,7 @@ private fun TabChip(
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = true)
                     val slopPx = with(density) { TabBarDragLogic.SlopDp.dp.toPx() }
-                    val dragStartSlopPx = with(density) { TabBarDragLogic.DragStartSlopDp.dp.toPx() }
+                    val dragStartSlopPx = with(density) { TabBarDragLogic.ArmDragStartSlopDp.dp.toPx() }
                     val longPressTimeout = TabBarDragLogic.LongPressMs
                     var handedOffToSettle = false
                     var openedMenuHere = false
@@ -932,10 +951,17 @@ private fun TabChip(
                         if (!releasedOrAborted && timedOutToArmed) {
                             controller.arm(tab.id, scope, latestReduceMotion)
                             var armedDx = 0f
+                            var armedResidual = 0f
                             while (true) {
                                 val event = awaitPointerEvent()
                                 val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                armedDx += change.positionChange().x
+                                val (nextAccum, nextRes) = TabBarDragLogic.accumulateArmedDelta(
+                                    rawDelta = change.positionChange().x,
+                                    residual = armedResidual,
+                                    accumulated = armedDx,
+                                )
+                                armedDx = nextAccum
+                                armedResidual = nextRes
                                 change.consume()
                                 if (!change.pressed) {
                                     openedMenuHere = true

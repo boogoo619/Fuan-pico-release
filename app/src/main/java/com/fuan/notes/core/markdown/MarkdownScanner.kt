@@ -89,8 +89,12 @@ object MarkdownScanner {
         val tags = mutableListOf<TagRef>()
         val tasks = mutableListOf<TaskItem>()
 
+        val fmEnd = frontmatter?.end ?: 0
+        val comments = commentRanges(text, fmEnd)
+        fun inComment(absOffset: Int) = comments.any { absOffset in it }
+
         var fence: String? = null
-        forEachLine(text, from = frontmatter?.end ?: 0) { line, lineStart ->
+        forEachLine(text, from = fmEnd) { line, lineStart ->
             val fenceMatch = FENCE.find(line)
             if (fence != null) {
                 if (fenceMatch != null && fenceMatch.groupValues[1].startsWith(fence!!)) fence = null
@@ -98,6 +102,9 @@ object MarkdownScanner {
             }
             if (fenceMatch != null) {
                 fence = fenceMatch.groupValues[1].take(3)
+                return@forEachLine
+            }
+            if (comments.any { lineStart >= it.first && lineStart + line.length <= it.last + 1 }) {
                 return@forEachLine
             }
 
@@ -110,27 +117,93 @@ object MarkdownScanner {
             }
 
             val code = inlineCodeRanges(line)
-            fun inCode(i: Int) = code.any { i in it }
+            fun ignored(i: Int) = code.any { i in it } || inComment(lineStart + i)
 
             WIKI.findAll(line).forEach { m ->
-                if (inCode(m.range.first)) return@forEach
+                if (ignored(m.range.first)) return@forEach
                 parseWikiLink(m.groupValues[2], m.groupValues[1] == "!", lineStart + m.range.first, lineStart + m.range.last + 1)
                     ?.let { wikiLinks += it }
             }
             MD_LINK.findAll(line).forEach { m ->
-                if (inCode(m.range.first)) return@forEach
+                if (ignored(m.range.first)) return@forEach
                 val raw = m.groupValues[3].removePrefix("<").removeSuffix(">")
                 mdLinks += MdLink(m.groupValues[2], raw, m.groupValues[1] == "!", lineStart + m.range.first, lineStart + m.range.last + 1)
             }
             // 标题行的 `# ` 不会命中（要求 # 后紧跟字符）；纯数字（如 #1）不算标签，与 Obsidian 一致
             TAG.findAll(line).forEach { m ->
                 val tag = m.groupValues[1].trimEnd('/')
-                if (inCode(m.range.first) || tag.all { it.isDigit() || it == '/' }) return@forEach
+                if (ignored(m.range.first) || tag.all { it.isDigit() || it == '/' }) return@forEach
                 if (wikiLinks.any { lineStart + m.range.first in it.start until it.end }) return@forEach
                 tags += TagRef(tag, lineStart + m.range.first, lineStart + m.range.first + 1 + tag.length)
             }
         }
         return ParsedNote(frontmatter, headings, wikiLinks, mdLinks, tags, tasks)
+    }
+
+    /** 找出已闭合的 Obsidian `%%...%%` 注释字符区间（忽略围栏代码块与行内代码内的 `%%`，未闭合不吞后续正文）。 */
+    private fun commentRanges(text: String, from: Int): List<IntRange> {
+        val ranges = mutableListOf<IntRange>()
+        var fence: String? = null
+        var blockStart = -1
+        forEachLine(text, from = from) { line, lineStart ->
+            val clean = line.trimEnd('\r')
+            if (blockStart >= 0) {
+                val closeAt = clean.indexOf("%%")
+                if (closeAt >= 0 && (closeAt == 0 || clean[closeAt - 1] != '\\') && clean.substring(closeAt + 2).isBlank()) {
+                    ranges += blockStart until (lineStart + line.length)
+                    blockStart = -1
+                }
+                return@forEachLine
+            }
+            val fenceMatch = FENCE.find(clean)
+            if (fence != null) {
+                if (fenceMatch != null && fenceMatch.groupValues[1].startsWith(fence!!)) fence = null
+                return@forEachLine
+            }
+            if (fenceMatch != null) {
+                fence = fenceMatch.groupValues[1].take(3)
+                return@forEachLine
+            }
+            val trimmed = clean.trimStart(' ', '\t')
+            if (trimmed.startsWith("%%")) {
+                val lead = clean.length - trimmed.length
+                if (lead < 4) {
+                    val sameLineClose = trimmed.indexOf("%%", 2)
+                    if (sameLineClose < 0) {
+                        blockStart = lineStart
+                        return@forEachLine
+                    } else if (trimmed.substring(sameLineClose + 2).isBlank()) {
+                        ranges += lineStart until (lineStart + line.length)
+                        return@forEachLine
+                    }
+                }
+            }
+            val code = inlineCodeRanges(clean)
+            var i = 0
+            var inlineStart = -1
+            while (i + 1 < clean.length) {
+                if (code.any { i in it }) {
+                    i++
+                    continue
+                }
+                if (clean[i] == '\\') {
+                    i += 2
+                    continue
+                }
+                if (clean[i] == '%' && clean[i + 1] == '%') {
+                    if (inlineStart < 0) {
+                        inlineStart = lineStart + i
+                    } else {
+                        ranges += inlineStart until (lineStart + i + 2)
+                        inlineStart = -1
+                    }
+                    i += 2
+                } else {
+                    i++
+                }
+            }
+        }
+        return ranges
     }
 
     /** `目标#标题|别名` → WikiLink。表格中转义的 `\|` 也按别名分隔处理。 */
