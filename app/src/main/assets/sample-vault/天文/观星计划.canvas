@@ -1,0 +1,134 @@
+{
+	"nodes": [
+		{
+			"id": "113c103725e11515",
+			"type": "group",
+			"label": "冬季观测目标",
+			"x": 480,
+			"y": -380,
+			"width": 900,
+			"height": 780,
+			"color": "4"
+		},
+		{
+			"id": "1bd86af0360bf008",
+			"type": "file",
+			"file": "天文/天文入门 MOC.md",
+			"x": -440,
+			"y": -200,
+			"width": 420,
+			"height": 400,
+			"color": "6"
+		},
+		{
+			"id": "fae005cf393a8ec6",
+			"type": "file",
+			"file": "天文/观星/观星装备清单.md",
+			"x": -440,
+			"y": 260,
+			"width": 420,
+			"height": 340
+		},
+		{
+			"id": "351325a660b25474",
+			"type": "file",
+			"file": "天文/观星/光污染与暗夜保护.md",
+			"x": 20,
+			"y": 260,
+			"width": 420,
+			"height": 340
+		},
+		{
+			"id": "64241db85097ed07",
+			"type": "file",
+			"file": "天文/观星/观星记录 2026-10-03 崇礼.md",
+			"x": 20,
+			"y": -200,
+			"width": 420,
+			"height": 400
+		},
+		{
+			"id": "487a76824d56a9df",
+			"type": "file",
+			"file": "天文/星座/猎户座.md",
+			"x": 520,
+			"y": -340,
+			"width": 400,
+			"height": 340
+		},
+		{
+			"id": "17e08a46ba855bb4",
+			"type": "file",
+			"file": "附件/猎户座草图.png",
+			"x": 940,
+			"y": -340,
+			"width": 400,
+			"height": 280
+		},
+		{
+			"id": "579ae5ebac1e8653",
+			"type": "file",
+			"file": "天文/恒星/参宿四.md",
+			"x": 520,
+			"y": 30,
+			"width": 400,
+			"height": 330
+		},
+		{
+			"id": "85164d5b86b86258",
+			"type": "text",
+			"x": 940,
+			"y": 0,
+			"width": 400,
+			"height": 220,
+			"text": "## 12 月 14 日\n\n**双子座流星雨**极大\n\n- 地点：崇礼\n- 提前一周看天气"
+		}
+	],
+	"edges": [
+		{
+			"id": "b4e97e9fcd233e31",
+			"fromNode": "1bd86af0360bf008",
+			"fromSide": "right",
+			"toNode": "64241db85097ed07",
+			"toSide": "left"
+		},
+		{
+			"id": "166f104526b45191",
+			"fromNode": "fae005cf393a8ec6",
+			"fromSide": "right",
+			"toNode": "64241db85097ed07",
+			"toSide": "bottom",
+			"label": "出发前检查"
+		},
+		{
+			"id": "08d65a7e37e5ef09",
+			"fromNode": "64241db85097ed07",
+			"fromSide": "bottom",
+			"toNode": "351325a660b25474",
+			"toSide": "top"
+		},
+		{
+			"id": "8480b0ce9804194e",
+			"fromNode": "487a76824d56a9df",
+			"fromSide": "right",
+			"toNode": "17e08a46ba855bb4",
+			"toSide": "left"
+		},
+		{
+			"id": "b9f54d9448a4c1ce",
+			"fromNode": "487a76824d56a9df",
+			"fromSide": "bottom",
+			"toNode": "579ae5ebac1e8653",
+			"toSide": "top"
+		},
+		{
+			"id": "c2d1a1988df396e7",
+			"fromNode": "64241db85097ed07",
+			"fromSide": "right",
+			"toNode": "487a76824d56a9df",
+			"toSide": "left",
+			"label": "下次目标",
+			"color": "2"
+		}
+	]
+}

@@ -1,0 +1,42 @@
+{
+	"nodes":[
+		{"id":"a100000000000001","type":"text","text":"### 🧭 崇礼观星沙盘\n\n- 点右上角 **「桌面沙盘」**，看 3D 地标立体展开\n- 拖动、旋转或缩放模型；点 **「绘制」** 补画路线\n- 点 **「多选」** 选中右下角 4 张便签，再点 **🎤** 说：「按拍摄器材和防寒保暖分成两组」","x":-1560,"y":-940,"width":540,"height":340,"color":"5","fuan":{"fontSize":"small","kind":"sticky","pose":"upright"}},
+		{"id":"a100000000000002","type":"text","text":"点击这里可以打开桌面沙盘 ↗","x":940,"y":-960,"width":640,"height":100,"fuan":{"fontSize":"large","kind":"label"}},
+		{"id":"a100000000000003","type":"text","text":"点击「视图」可以自动适应全部","x":-600,"y":-55,"width":600,"height":84,"fuan":{"fontSize":"medium","kind":"label"}},
+		{"id":"a100000000000100","type":"group","label":"山顶暗夜观测区","x":-760,"y":-940,"width":1520,"height":740,"color":"5"},
+		{"id":"a100000000000101","type":"file","file":"附件/stargazing_observatory.glb","x":-680,"y":-820,"width":220,"height":220,"fuan":{"model":{"label":"山顶天文台","scale":1,"source":"file"}}},
+		{"id":"a100000000000102","type":"file","file":"附件/stargazing_telescope_spot.glb","x":-160,"y":-800,"width":220,"height":220,"fuan":{"model":{"label":"望远镜主拍机位","scale":1,"source":"file"},"yaw":-30}},
+		{"id":"a100000000000103","type":"file","file":"附件/崇礼观星.png","x":300,"y":-820,"width":400,"height":280,"fuan":{"elevation":0.08,"pose":"upright"}},
+		{"id":"a100000000000104","type":"file","file":"天文/观星/光污染与暗夜保护.md","x":-680,"y":-480,"width":400,"height":240},
+		{"id":"a100000000000105","type":"file","file":"附件/stargazing_pin_b.glb","x":360,"y":-460,"width":220,"height":220,"fuan":{"model":{"label":"银河备用机位","scale":1,"source":"file"}}},
+		{"id":"a100000000000200","type":"group","label":"高速口补给点","x":-1560,"y":140,"width":820,"height":740,"color":"2"},
+		{"id":"a100000000000202","type":"text","text":"### ⛽ 进山前补给\n\n- 满油出发\n- 热水与能量棒\n- 红光头灯电量","x":-1480,"y":240,"width":300,"height":220,"color":"2","fuan":{"fontSize":"small","kind":"sticky"}},
+		{"id":"a100000000000201","type":"file","file":"附件/stargazing_gas_station.glb","x":-1040,"y":240,"width":220,"height":220,"fuan":{"model":{"label":"高速口加油站","scale":1,"source":"file"}}},
+		{"id":"a100000000000203","type":"file","file":"天文/观星/观星装备清单.md","x":-1480,"y":560,"width":420,"height":260,"fuan":{"pose":"upright"}},
+		{"id":"a100000000000300","type":"group","label":"山腰房车露营区","x":-460,"y":140,"width":1220,"height":740,"color":"4"},
+		{"id":"a100000000000301","type":"file","file":"附件/stargazing_pin_a.glb","x":-380,"y":240,"width":220,"height":220,"fuan":{"model":{"label":"进山岔口","scale":1,"source":"file"}}},
+		{"id":"a100000000000302","type":"file","file":"附件/stargazing_camper_van.glb","x":20,"y":240,"width":220,"height":220,"fuan":{"model":{"label":"房车露营区","scale":1,"source":"file"},"yaw":15}},
+		{"id":"a100000000000303","type":"text","text":"### 🚐 露营约定\n\n- 18:30 扎营晚餐\n- 20:00 关闭营地白灯\n- 步行上山顶约 10 分钟","x":380,"y":240,"width":320,"height":220,"color":"4","fuan":{"fontSize":"small","kind":"sticky"}},
+		{"id":"a100000000000304","type":"file","file":"天文/观星/观星记录 2026-10-03 崇礼.md","x":-380,"y":560,"width":440,"height":260},
+		{"id":"a100000000000400","type":"group","label":"今夜观测目标","x":960,"y":-760,"width":620,"height":740,"color":"3"},
+		{"id":"a100000000000401","type":"file","file":"天文/星座/猎户座.md","x":1020,"y":-660,"width":500,"height":260},
+		{"id":"a100000000000402","type":"file","file":"附件/猎户座草图.png","x":1020,"y":-300,"width":340,"height":230,"fuan":{"pose":"upright"}},
+		{"id":"a100000000000500","type":"text","text":"✨ 散落便签：先点底栏「多选」选中下方 4 张","x":920,"y":100,"width":660,"height":68,"fuan":{"fontSize":"small","kind":"label"}},
+		{"id":"a100000000000504","type":"text","text":"再点 🎤 说：「按拍摄器材和防寒保暖分成两组」","x":920,"y":170,"width":660,"height":68,"fuan":{"fontSize":"small","kind":"label"}},
+		{"id":"a100000000000501","type":"text","text":"广角镜头与快门线拍星轨延时","x":940,"y":270,"width":280,"height":190,"color":"3","fuan":{"fontSize":"small","kind":"sticky"}},
+		{"id":"a100000000000502","type":"text","text":"羽绒服与防风手套放后备箱","x":1290,"y":290,"width":280,"height":190,"color":"2","fuan":{"fontSize":"small","kind":"sticky"}},
+		{"id":"a100000000000503","type":"text","text":"多备暖宝宝和保温壶热水","x":960,"y":540,"width":280,"height":190,"color":"6","fuan":{"fontSize":"small","kind":"sticky"}},
+		{"id":"a100000000000505","type":"text","text":"赤道仪配两块备用锂电池","x":1310,"y":560,"width":280,"height":190,"color":"5","fuan":{"fontSize":"small","kind":"sticky"}}
+	],
+	"edges":[
+		{"id":"e100000000000001","fromNode":"a100000000000201","fromSide":"right","toNode":"a100000000000301","toSide":"left","color":"5","label":"盘山路 15 km"},
+		{"id":"e100000000000002","fromNode":"a100000000000302","fromSide":"top","toNode":"a100000000000102","toSide":"bottom","color":"4","label":"徒步 10 分钟"},
+		{"id":"e100000000000003","fromNode":"a100000000000103","fromSide":"right","toNode":"a100000000000401","toSide":"left","color":"3","label":"今夜主拍方向"},
+		{"id":"e100000000000004","fromNode":"a100000000000102","fromSide":"right","toNode":"a100000000000103","toSide":"left","label":"实景参考"}
+	],
+	"fuan":{
+		"strokes":[
+			{"id":"s100000000000003","kind":"circle","color":"5","width":8,"points":[[-50,-690],[115,-690]]}
+		]
+	}
+}

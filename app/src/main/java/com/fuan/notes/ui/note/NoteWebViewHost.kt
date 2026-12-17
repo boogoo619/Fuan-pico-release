@@ -1,0 +1,999 @@
+package com.fuan.notes.ui.note
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.util.Log
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.inputmethod.InputMethodManager
+import android.webkit.ConsoleMessage
+import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.webkit.WebViewAssetLoader
+import com.fuan.notes.core.markdown.MarkdownScanner
+import com.fuan.notes.core.settings.EditorTypography
+import com.fuan.notes.core.settings.NoteDisplayState
+import com.fuan.notes.core.stereo.PhotoPlaylistExtractor
+import com.fuan.notes.core.vault.VaultPaths
+import com.fuan.notes.data.ApplyChangesResult
+import com.fuan.notes.data.NoteDocumentChange
+import com.fuan.notes.data.VaultRepository
+import com.fuan.notes.data.stereo.StereoDisplayCache
+import com.fuan.notes.ui.page.PageDialog
+import com.fuan.notes.ui.page.PageState
+import com.pico.spatial.ui.foundation.vibrant.Vibrant
+import com.pico.spatial.ui.foundation.vibrant.vibrantEffect
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+private const val TAG = "FuanWebEditor"
+private const val ASSET_HOST = "appassets.androidplatform.net"
+private const val ENTRY_URL = "https://$ASSET_HOST/assets/editor/fuan-note.html"
+private const val KEYBOARD_DELAY_MS = 80L
+
+private val ALLOWED_EDITOR_ASSETS = mapOf(
+    "fuan-note.html" to "text/html",
+    "fuan-editor.js" to "application/javascript",
+    "fuan-note.css" to "text/css",
+)
+
+private class FrozenSizeHolder {
+    var width: Int = 0
+    var height: Int = 0
+}
+
+/**
+ * 约束 [NoteWebViewHost] 的 Compose 副作用销毁与 `AndroidView(onRelease)` 释放时序，
+ * 保证 `WebView` 与其宿主 `ViewFactoryHolder` 保持 1:1 生命周期，绝不从存活的宿主中强摘销毁。
+ */
+internal class WebViewHostLifecycle<T : Any> {
+    var activeView: T? = null
+        private set
+    var disposed: Boolean = false
+        private set
+    private var bridgeDetached: Boolean = false
+
+    fun attach(view: T) {
+        activeView = view
+    }
+
+    fun isActive(view: T): Boolean = !disposed && activeView === view
+
+    fun detachBridge(onDetachBridge: () -> Unit) {
+        disposed = true
+        if (!bridgeDetached) {
+            bridgeDetached = true
+            onDetachBridge()
+        }
+    }
+
+    fun releaseView(
+        target: T,
+        onDetachBridge: () -> Unit,
+        onDestroyView: (T) -> Unit,
+    ) {
+        detachBridge(onDetachBridge)
+        if (activeView === target) {
+            activeView = null
+            onDestroyView(target)
+        }
+    }
+
+    fun dispose(
+        isAttached: (T) -> Boolean,
+        onDetachBridge: () -> Unit,
+        postFallbackDestroy: (() -> Unit) -> Unit,
+        onDestroyView: (T) -> Unit,
+    ) {
+        detachBridge(onDetachBridge)
+        val current = activeView ?: return
+        if (!isAttached(current)) {
+            activeView = null
+            onDestroyView(current)
+        } else {
+            // DisposableEffect 可能早于 AndroidView.onRelease 触发；等待节点退出组合时由 onRelease 销毁。
+            postFallbackDestroy {
+                if (activeView === current) {
+                    activeView = null
+                    onDestroyView(current)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun NoteWebViewHost(
+    repo: VaultRepository,
+    page: PageState?,
+    ctrl: EditorController?,
+    display: NoteDisplayState,
+    compact: Boolean,
+    onChangeFontSize: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    hiddenForResize: Boolean = false,
+    interactionLocked: Boolean = false,
+    onUserInteract: (() -> Unit)? = null,
+) {
+    val context = LocalContext.current
+    val playTaskDone = rememberTaskDoneSound()
+    val reduceMotion = remember(context) {
+        runCatching {
+            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+        }.getOrDefault(false)
+    }
+
+    val docText = ctrl?.doc?.text
+    val docPath = ctrl?.doc?.path
+    val missingTargets = remember(repo, docText, docPath, repo.index) {
+        if (docText != null) {
+            NoteWebBridge.computeMissingTargets(docText, docPath, repo.index)
+        } else {
+            emptyList()
+        }
+    }
+    val stereoTargets by produceState(initialValue = emptyList<String>(), repo, docText, docPath, repo.index) {
+        value = if (docText != null) {
+            withContext(Dispatchers.IO) {
+                NoteWebBridge.computeStereoTargets(docText, docPath, repo.index) { resolvedPath ->
+                    StereoDisplayCache.isStereoCached(repo.files.file(resolvedPath))
+                }
+            }
+        } else {
+            emptyList()
+        }
+    }
+    val config = WebEditorConfig(
+        editing = page?.editing == true,
+        source = display.sourceMode,
+        theme = display.toWebTheme(),
+        size = display.bodyFontSize,
+        pageWidth = display.toWebPageWidth(),
+        compact = compact,
+        missing = missingTargets,
+        stereoTargets = stereoTargets,
+        readOnly = interactionLocked,
+        reduceMotion = reduceMotion,
+    )
+    val bgColor = display.toAndroidBackgroundColor()
+    val ai = ctrl?.ai
+    val aiDraft = ai?.draft
+    val aiPatch = ai?.patch
+    val aiTagDiff = ai?.pendingTagDiff
+    val aiActiveIndex = ai?.activeChangeIndex ?: 0
+    val aiShowOriginal = ai?.showDiffOriginal ?: false
+    val aiReview = remember(aiDraft, aiPatch, aiTagDiff, aiActiveIndex, aiShowOriginal) {
+        NoteWebBridge.buildWebAiReview(
+            draft = aiDraft,
+            patch = aiPatch,
+            pendingTagDiff = aiTagDiff,
+            activeIndex = aiActiveIndex,
+            showOriginal = aiShowOriginal,
+        )
+    }
+
+    val currentFontCallback = rememberUpdatedState(onChangeFontSize)
+    val currentPlayTaskDone = rememberUpdatedState(playTaskDone)
+    val currentOnUserInteract = rememberUpdatedState(onUserInteract)
+    val renderedClientId = remember(repo) { mutableStateOf<String?>(null) }
+
+    val host = remember(repo) {
+        NoteWebViewBridgeController(
+            context = context.applicationContext,
+            repo = repo,
+            initialConfig = config,
+            initialAiReview = aiReview,
+            initialInteractionLocked = interactionLocked,
+            onChangeFontSize = { delta -> currentFontCallback.value(delta) },
+            onTaskDone = { currentPlayTaskDone.value() },
+            onUserInteract = { currentOnUserInteract.value?.invoke() },
+            onRenderedClientIdChange = { id -> renderedClientId.value = id },
+        )
+    }
+
+    DisposableEffect(host) {
+        onDispose { host.dispose() }
+    }
+
+    LaunchedEffect(host, page, ctrl, config, aiReview, bgColor, interactionLocked) {
+        host.syncSession(
+            nextPage = page,
+            nextCtrl = ctrl,
+            nextConfig = config,
+            nextAiReview = aiReview,
+            bgColor = bgColor,
+            interactionLocked = interactionLocked,
+        )
+    }
+
+    val pendingHeading = ctrl?.pendingHeading
+    val jumpTo = ctrl?.jumpTo
+    LaunchedEffect(host, ctrl, pendingHeading, jumpTo) {
+        if (ctrl != null) host.consumeNavigationRequests()
+    }
+
+    val pinnedRange = ctrl?.ai?.pinnedSelection?.resolveNoteRange(ctrl.doc.text)
+    LaunchedEffect(host, ctrl, pinnedRange) {
+        if (ctrl != null) host.syncPinnedSelection(pinnedRange?.start, pinnedRange?.end)
+    }
+
+    val restoreFocusNonce = ctrl?.ai?.restoreEditorFocusNonce ?: 0
+    LaunchedEffect(host, ctrl, restoreFocusNonce) {
+        if (ctrl != null && page != null && restoreFocusNonce > 0) {
+            val sel = ctrl.value.selection
+            if (page.editing && !interactionLocked) {
+                host.setSelection(sel.start, sel.end)
+                host.requestFocusAndKeyboard()
+            } else if (!sel.collapsed) {
+                host.setSelection(sel.start, sel.end)
+            }
+        }
+    }
+
+    // 拖拽缩放期间保持 WebView 挂载并冻结子视图测量约束，恢复时晚 1 帧再显现，避免未排版闪烁
+    var visuallyHidden by remember(host) { mutableStateOf(hiddenForResize) }
+    LaunchedEffect(host, hiddenForResize) {
+        if (hiddenForResize) {
+            visuallyHidden = true
+        } else if (visuallyHidden) {
+            withFrameNanos { }
+            visuallyHidden = false
+        }
+    }
+
+    val hasActiveNote = page != null && ctrl != null
+    val waitingForRender = hasActiveNote && renderedClientId.value != ctrl?.clientId
+    val hideWebView = !hasActiveNote || visuallyHidden || waitingForRender
+
+    val lastSize = remember(host) { FrozenSizeHolder() }
+    Box(
+        modifier
+            .fillMaxSize()
+            .vibrantEffect(Vibrant.None)
+            .then(if (hideWebView) Modifier.graphicsLayer { alpha = 0f } else Modifier)
+            .layout { measurable, constraints ->
+                val maxW = if (constraints.hasBoundedWidth) constraints.maxWidth else 0
+                val maxH = if (constraints.hasBoundedHeight) constraints.maxHeight else 0
+                if (!hiddenForResize && maxW > 0 && maxH > 0) {
+                    lastSize.width = maxW
+                    lastSize.height = maxH
+                }
+                val useFrozen = hiddenForResize && lastSize.width > 0 && lastSize.height > 0
+                val childConstraints = if (useFrozen) {
+                    Constraints.fixed(lastSize.width, lastSize.height)
+                } else {
+                    constraints
+                }
+                val placeable = measurable.measure(childConstraints)
+                val layoutW = if (constraints.hasBoundedWidth) constraints.maxWidth else placeable.width
+                val layoutH = if (constraints.hasBoundedHeight) constraints.maxHeight else placeable.height
+                layout(layoutW, layoutH) {
+                    placeable.place(0, 0)
+                }
+            },
+    ) {
+        key(host) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    host.getOrCreateWebView(ctx, bgColor, hidden = hideWebView).apply {
+                        visibility = if (hasActiveNote) View.VISIBLE else View.INVISIBLE
+                        alpha = if (hideWebView) 0f else 1f
+                        setBackgroundColor(if (hasActiveNote) bgColor else 0x00000000)
+                        if (!hasActiveNote) {
+                            isFocusable = false
+                            isFocusableInTouchMode = false
+                        }
+                    }
+                },
+                update = { wv ->
+                    if (!host.isActiveWebView(wv)) return@AndroidView
+                    wv.visibility = if (hasActiveNote) View.VISIBLE else View.INVISIBLE
+                    wv.alpha = if (hideWebView) 0f else 1f
+                    wv.setBackgroundColor(if (hasActiveNote) bgColor else 0x00000000)
+                    if (!hasActiveNote) {
+                        if (wv.hasFocus()) wv.clearFocus()
+                        wv.isFocusable = false
+                        wv.isFocusableInTouchMode = false
+                    }
+                },
+                onRelease = { wv ->
+                    host.releaseWebView(wv)
+                },
+            )
+        }
+    }
+}
+
+private class NoteWebViewBridgeController(
+    private val context: Context,
+    private val repo: VaultRepository,
+    initialConfig: WebEditorConfig,
+    initialAiReview: WebAiReview?,
+    initialInteractionLocked: Boolean,
+    private val onChangeFontSize: (Int) -> Unit,
+    private val onTaskDone: () -> Unit,
+    private val onUserInteract: () -> Unit,
+    private val onRenderedClientIdChange: (String?) -> Unit,
+) : WebEditorHost {
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val lifecycle = WebViewHostLifecycle<WebView>()
+    private val webView: WebView? get() = lifecycle.activeView
+    private val disposed: Boolean get() = lifecycle.disposed
+    private var pageReady = false
+
+    private var boundPage: PageState? = null
+    private var boundCtrl: EditorController? = null
+    private var bindGeneration: Long = 0L
+
+    @Volatile
+    private var activeNotePath: String? = null
+
+    private var latestConfig: WebEditorConfig = initialConfig
+    private var latestAiReview: WebAiReview? = initialAiReview
+    private var latestInteractionLocked: Boolean = initialInteractionLocked
+    private var pendingShowKeyboardRunnable: Runnable? = null
+
+    private val imageProvider = NoteImageProvider(
+        indexProvider = { repo.index },
+        files = repo.files,
+        currentPathProvider = { activeNotePath },
+    )
+
+    private val docListener: (NoteDocumentChange) -> Unit = { event ->
+        val ctrl = boundCtrl
+        if (ctrl != null && event.originClientId != ctrl.clientId && pageReady && !disposed) {
+            val script = if (event.fullText != null) {
+                NoteWebBridge.buildApplyRemoteScript(revision = event.revision, fullText = event.fullText)
+            } else {
+                NoteWebBridge.buildApplyRemoteScript(revision = event.revision, changes = event.changes)
+            }
+            eval(script)
+        }
+    }
+
+    fun isActiveWebView(target: WebView): Boolean = lifecycle.isActive(target)
+
+    @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
+    fun getOrCreateWebView(viewContext: Context, initialBgColor: Int, hidden: Boolean = false): WebView {
+        webView?.let { return it }
+
+        val debuggable = (viewContext.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        WebView.setWebContentsDebuggingEnabled(debuggable)
+
+        val assetLoader = WebViewAssetLoader.Builder()
+            .setDomain(ASSET_HOST)
+            .addPathHandler("/assets/editor/", EditorAssetsPathHandler(viewContext))
+            .build()
+
+        val focusable = !latestInteractionLocked
+        val wv = WebView(viewContext).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+            setBackgroundColor(initialBgColor)
+            alpha = if (hidden) 0f else 1f
+            visibility = if (boundCtrl != null) View.VISIBLE else View.INVISIBLE
+            isFocusable = focusable
+            isFocusableInTouchMode = focusable
+            overScrollMode = WebView.OVER_SCROLL_IF_CONTENT_SCROLLS
+
+            settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = false
+                allowFileAccess = false
+                allowContentAccess = false
+                builtInZoomControls = false
+                displayZoomControls = false
+                useWideViewPort = true
+            }
+
+            setOnTouchListener { _, event ->
+                if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                    onUserInteract()
+                }
+                false
+            }
+            setOnGenericMotionListener { _, event ->
+                if (event.actionMasked == MotionEvent.ACTION_SCROLL) {
+                    onUserInteract()
+                }
+                false
+            }
+
+            webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                ): WebResourceResponse {
+                    val url = request?.url ?: return NoteImageProvider.notFoundResponse()
+                    return when {
+                        url.scheme == NoteImageProvider.SCHEME -> imageProvider.intercept(url)
+                        url.scheme == "https" && url.host == ASSET_HOST ->
+                            assetLoader.shouldInterceptRequest(url) ?: NoteImageProvider.notFoundResponse()
+                        else -> NoteImageProvider.notFoundResponse()
+                    }
+                }
+
+                override fun shouldOverrideUrlLoading(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                ): Boolean {
+                    val url = request?.url ?: return true
+                    val allowed = url.scheme == "https" &&
+                        url.host == ASSET_HOST &&
+                        (url.encodedPath ?: "").startsWith("/assets/editor/")
+                    return !allowed
+                }
+            }
+
+            webChromeClient = object : WebChromeClient() {
+                override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                    if (consoleMessage != null && consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                        Log.e(
+                            TAG,
+                            "[JS] ${consoleMessage.message()} (${consoleMessage.sourceId()}:${consoleMessage.lineNumber()})",
+                        )
+                    }
+                    return super.onConsoleMessage(consoleMessage)
+                }
+            }
+
+            addJavascriptInterface(BridgeInterface(), "FuanAndroidBridge")
+            loadUrl(ENTRY_URL)
+        }
+
+        lifecycle.attach(wv)
+        return wv
+    }
+
+    fun syncSession(
+        nextPage: PageState?,
+        nextCtrl: EditorController?,
+        nextConfig: WebEditorConfig,
+        nextAiReview: WebAiReview?,
+        bgColor: Int,
+        interactionLocked: Boolean,
+    ) {
+        if (disposed) return
+
+        if (nextCtrl == null || nextPage == null) {
+            onRenderedClientIdChange(null)
+            detachCurrent(blurIfEditing = true)
+            boundPage = null
+            boundCtrl = null
+            activeNotePath = null
+            latestConfig = nextConfig
+            latestAiReview = nextAiReview
+            latestInteractionLocked = interactionLocked
+            webView?.visibility = View.INVISIBLE
+            applyFocusable(false)
+            return
+        }
+
+        if (nextCtrl !== boundCtrl || nextPage !== boundPage) {
+            onRenderedClientIdChange(null)
+            detachCurrent(blurIfEditing = true)
+            bindGeneration += 1
+            boundPage = nextPage
+            boundCtrl = nextCtrl
+            activeNotePath = nextCtrl.doc.path
+            nextCtrl.syncFromDocument()
+            nextCtrl.webHost = this
+            if (docListener !in nextCtrl.doc.changeListeners) {
+                nextCtrl.doc.changeListeners.add(docListener)
+            }
+            latestConfig = nextConfig
+            latestAiReview = nextAiReview
+            latestInteractionLocked = interactionLocked
+            webView?.let { wv ->
+                wv.visibility = View.VISIBLE
+                wv.setBackgroundColor(bgColor)
+            }
+            applyFocusable(!interactionLocked)
+            if (pageReady) {
+                startBoundSession()
+            }
+            return
+        }
+
+        webView?.let { wv ->
+            if (wv.visibility != View.VISIBLE) {
+                wv.visibility = View.VISIBLE
+            }
+        }
+        if (latestInteractionLocked != interactionLocked) {
+            latestInteractionLocked = interactionLocked
+            applyFocusable(!interactionLocked)
+        }
+        updateConfig(nextConfig, bgColor)
+        updateAiReview(nextAiReview)
+    }
+
+    private fun detachCurrent(blurIfEditing: Boolean) {
+        val oldCtrl = boundCtrl ?: return
+        val oldPage = boundPage
+        captureViewStateFor(oldCtrl, bindGeneration)
+        cancelPendingKeyboard()
+        if (blurIfEditing && latestConfig.editing) {
+            blurAndHideKeyboard()
+            oldPage?.repo?.flushAll()
+        }
+        oldCtrl.doc.changeListeners.remove(docListener)
+        if (oldCtrl.webHost === this) {
+            oldCtrl.webHost = null
+        }
+    }
+
+    private fun applyFocusable(focusable: Boolean) {
+        val wv = webView ?: return
+        if (!focusable && wv.hasFocus()) {
+            wv.clearFocus()
+        }
+        wv.isFocusable = focusable
+        wv.isFocusableInTouchMode = focusable
+    }
+
+    private fun startBoundSession() {
+        val ctrl = boundCtrl ?: return
+        val page = boundPage ?: return
+        if (!pageReady || disposed) return
+
+        val doc = ctrl.doc
+        val sel = ctrl.value.selection
+        val payload = WebStartPayload(
+            clientId = ctrl.clientId,
+            text = doc.text,
+            revision = doc.revision,
+            selection = WebSelection(
+                anchor = sel.start.coerceIn(0, doc.text.length),
+                head = sel.end.coerceIn(0, doc.text.length),
+            ),
+            scrollTop = ctrl.savedScrollTop,
+            config = latestConfig,
+            aiReview = latestAiReview,
+        )
+        val script = NoteWebBridge.buildStartScript(payload)
+        val wv = webView
+        if (wv != null) {
+            wv.evaluateJavascript(script) {
+                wv.postOnAnimation {
+                    if (!disposed && boundCtrl === ctrl) {
+                        onRenderedClientIdChange(ctrl.clientId)
+                    }
+                }
+            }
+        } else {
+            eval(script)
+        }
+        if (latestConfig.editing && !latestInteractionLocked) {
+            val tapOffset = ctrl.pendingEditAtOffset
+            ctrl.pendingEditAtOffset = null
+            if (tapOffset != null) {
+                setSelection(tapOffset, tapOffset)
+            }
+            requestFocusAndKeyboard()
+        } else {
+            ctrl.pendingEditAtOffset = null
+        }
+        val pinned = ctrl.ai?.pinnedSelection?.resolveNoteRange(doc.text)
+        if (pinned != null) {
+            setPinnedSelection(pinned.start, pinned.end)
+        }
+        consumeNavigationRequests()
+        // boundPage 仅作绑定态守卫使用
+        page.let { }
+    }
+
+    private fun updateConfig(nextConfig: WebEditorConfig, bgColor: Int) {
+        val ctrl = boundCtrl ?: return
+        val page = boundPage ?: return
+        val previous = latestConfig
+        latestConfig = nextConfig
+        webView?.setBackgroundColor(bgColor)
+
+        if (!pageReady || disposed) return
+        if (nextConfig != previous) {
+            eval(NoteWebBridge.buildConfigureScript(nextConfig))
+        }
+        if (nextConfig.editing != previous.editing) {
+            if (nextConfig.editing && !latestInteractionLocked) {
+                val tapOffset = ctrl.pendingEditAtOffset
+                ctrl.pendingEditAtOffset = null
+                if (tapOffset != null) {
+                    setSelection(tapOffset, tapOffset)
+                }
+                requestFocusAndKeyboard()
+            } else {
+                ctrl.pendingEditAtOffset = null
+                blurAndHideKeyboard()
+                page.repo.flushAll()
+            }
+        }
+    }
+
+    fun consumeNavigationRequests() {
+        val ctrl = boundCtrl ?: return
+        val page = boundPage ?: return
+        if (!pageReady || disposed) return
+
+        val heading = ctrl.pendingHeading
+        if (heading != null) {
+            ctrl.pendingHeading = null
+            val target = MarkdownScanner.scan(ctrl.doc.text).headings
+                .firstOrNull { it.text.equals(heading, ignoreCase = true) }
+            if (target == null) {
+                page.notify("没有找到标题「$heading」", null, null)
+            } else {
+                scrollToOffset(target.offset)
+            }
+        }
+
+        val offset = ctrl.jumpTo
+        if (offset != null) {
+            ctrl.jumpTo = null
+            val ai = ctrl.ai
+            val mappedOffset = ai?.patch?.mapOffset(offset) ?: offset
+            when {
+                ai?.citationHighlightOffset == offset -> highlightCitation(mappedOffset, 2400L)
+                ai?.draft != null -> scrollToAiTarget(mappedOffset)
+                else -> scrollToOffset(offset)
+            }
+        }
+    }
+
+    private fun updateAiReview(nextReview: WebAiReview?) {
+        val ctrl = boundCtrl ?: return
+        val previous = latestAiReview
+        latestAiReview = nextReview
+        if (nextReview == null) {
+            ctrl.activeChangeBounds = null
+        }
+        if (!pageReady || disposed) return
+        if (nextReview != previous) {
+            setAiReview(nextReview)
+        }
+    }
+
+    fun syncPinnedSelection(start: Int?, end: Int?) {
+        if (boundCtrl == null || !pageReady || disposed) return
+        setPinnedSelection(start, end)
+    }
+
+    override fun undo() {
+        eval(NoteWebBridge.buildCommandScript("undo"))
+    }
+
+    override fun redo() {
+        eval(NoteWebBridge.buildCommandScript("redo"))
+    }
+
+    override fun insert(text: String) {
+        eval(NoteWebBridge.buildCommandScript("insert", text))
+    }
+
+    override fun toggleTaskPrefix() {
+        eval(NoteWebBridge.buildCommandScript("toggleTask"))
+    }
+
+    override fun scrollToOffset(offset: Int) {
+        eval(NoteWebBridge.buildCommandScript("scrollOffset", offset))
+    }
+
+    override fun scrollToAiTarget(offset: Int) {
+        eval(NoteWebBridge.buildCommandScript("scrollAiTarget", offset))
+    }
+
+    override fun highlightCitation(offset: Int, durationMs: Long) {
+        eval(NoteWebBridge.buildHighlightCitationScript(offset, durationMs))
+    }
+
+    override fun setSelection(anchor: Int, head: Int) {
+        eval(
+            NoteWebBridge.buildCommandScript(
+                "setSelection",
+                linkedMapOf("anchor" to anchor, "head" to head),
+            ),
+        )
+    }
+
+    override fun setPinnedSelection(start: Int?, end: Int?) {
+        eval(NoteWebBridge.buildSetPinnedSelectionScript(start, end))
+    }
+
+    override fun setAiReview(review: WebAiReview?) {
+        eval(NoteWebBridge.buildSetAiReviewScript(review))
+    }
+
+    override fun requestFocusAndKeyboard() {
+        val wv = webView ?: return
+        if (latestInteractionLocked || disposed) return
+        cancelPendingKeyboard()
+        wv.isFocusable = true
+        wv.isFocusableInTouchMode = true
+        wv.requestFocus()
+        wv.requestFocusFromTouch()
+        eval(NoteWebBridge.buildCommandScript("focus"))
+        val task = Runnable {
+            pendingShowKeyboardRunnable = null
+            if (disposed || webView !== wv || !latestConfig.editing || latestInteractionLocked) return@Runnable
+            wv.requestFocus()
+            val imm = wv.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.showSoftInput(wv, InputMethodManager.SHOW_IMPLICIT)
+        }
+        pendingShowKeyboardRunnable = task
+        mainHandler.postDelayed(task, KEYBOARD_DELAY_MS)
+    }
+
+    override fun blurAndHideKeyboard() {
+        cancelPendingKeyboard()
+        val wv = webView ?: return
+        eval(NoteWebBridge.buildCommandScript("blur"))
+        val imm = wv.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.hideSoftInputFromWindow(wv.windowToken, 0)
+        wv.clearFocus()
+    }
+
+    override fun captureViewState() {
+        val target = boundCtrl ?: return
+        captureViewStateFor(target, bindGeneration)
+    }
+
+    private fun captureViewStateFor(targetCtrl: EditorController, snapshotGen: Long) {
+        val wv = webView ?: return
+        if (!pageReady || disposed) return
+        wv.evaluateJavascript(NoteWebBridge.buildViewStateScript()) { raw ->
+            if (disposed) return@evaluateJavascript
+            val snap = NoteWebBridge.parseViewStateResult(raw) ?: return@evaluateJavascript
+            if (boundCtrl !== targetCtrl || bindGeneration == snapshotGen) {
+                targetCtrl.applyViewStateSnapshot(snap.anchor, snap.head, snap.scrollTop)
+            }
+        }
+    }
+
+    fun releaseWebView(target: WebView) {
+        lifecycle.releaseView(
+            target = target,
+            onDetachBridge = ::detachBridgeInternal,
+            onDestroyView = ::destroyWebViewInternal,
+        )
+    }
+
+    fun dispose() {
+        lifecycle.dispose(
+            isAttached = { it.parent != null },
+            onDetachBridge = ::detachBridgeInternal,
+            postFallbackDestroy = { fallback -> mainHandler.post(fallback) },
+            onDestroyView = ::destroyWebViewInternal,
+        )
+    }
+
+    private fun detachBridgeInternal() {
+        pageReady = false
+        onRenderedClientIdChange(null)
+        cancelPendingKeyboard()
+        mainHandler.removeCallbacksAndMessages(null)
+        boundCtrl?.let { ctrl ->
+            ctrl.doc.changeListeners.remove(docListener)
+            if (ctrl.webHost === this) {
+                ctrl.webHost = null
+            }
+        }
+        boundCtrl = null
+        boundPage = null
+        activeNotePath = null
+    }
+
+    private fun destroyWebViewInternal(wv: WebView) {
+        wv.stopLoading()
+        wv.removeJavascriptInterface("FuanAndroidBridge")
+        (wv.parent as? ViewGroup)?.removeView(wv)
+        wv.destroy()
+    }
+
+    private fun cancelPendingKeyboard() {
+        pendingShowKeyboardRunnable?.let(mainHandler::removeCallbacks)
+        pendingShowKeyboardRunnable = null
+    }
+
+    private fun eval(script: String) {
+        val wv = webView ?: return
+        if (disposed) return
+        wv.evaluateJavascript(script, null)
+    }
+
+    private inner class BridgeInterface {
+        @JavascriptInterface
+        fun postMessage(rawJson: String) {
+            mainHandler.post {
+                if (!disposed) {
+                    handleEvent(rawJson)
+                }
+            }
+        }
+    }
+
+    private fun handleEvent(rawJson: String) {
+        val event = NoteWebBridge.parseEvent(rawJson) ?: return
+        if (event is WebBridgeEvent.Ready) {
+            pageReady = true
+            if (boundCtrl != null && boundPage != null) {
+                startBoundSession()
+            }
+            return
+        }
+        if (event is WebBridgeEvent.JsError) {
+            Log.e(TAG, "WebView JS error: ${event.message}")
+            return
+        }
+
+        val ctrl = boundCtrl ?: return
+        val page = boundPage ?: return
+        if (event.clientId.isNotEmpty() && event.clientId != ctrl.clientId) return
+
+        when (event) {
+            is WebBridgeEvent.Change -> {
+                val result = ctrl.onWebChange(event.baseRevision, event.changes, event.selection)
+                if (result is ApplyChangesResult.RevisionMismatch) {
+                    eval(
+                        NoteWebBridge.buildApplyRemoteScript(
+                            revision = result.currentRevision,
+                            fullText = result.currentText,
+                        ),
+                    )
+                }
+            }
+
+            is WebBridgeEvent.History -> ctrl.onWebHistory(event.canUndo, event.canRedo)
+
+            is WebBridgeEvent.Viewport -> ctrl.onWebViewport(
+                selectionStart = event.selectionStart,
+                selectionEnd = event.selectionEnd,
+                visibleOffset = event.visibleOffset,
+                scrollTop = event.scrollTop,
+            )
+
+            is WebBridgeEvent.EnterEditAt -> {
+                if (!latestInteractionLocked && !page.editing) {
+                    ctrl.pendingEditAtOffset = event.offset
+                    page.editing = true
+                }
+            }
+
+            is WebBridgeEvent.Link -> {
+                if (!latestInteractionLocked) {
+                    handleLink(page, event.target, event.newWindow)
+                }
+            }
+
+            is WebBridgeEvent.Tag -> {
+                if (!latestInteractionLocked) {
+                    page.showTag(event.tag)
+                }
+            }
+
+            is WebBridgeEvent.Image -> {
+                if (!latestInteractionLocked) {
+                    val decoded = VaultPaths.urlDecode(event.target)
+                    val resolved = page.repo.index.resolve(decoded, ctrl.doc.path)
+                        ?: page.repo.index.resolve(event.target, ctrl.doc.path)
+                    if (resolved != null) {
+                        val playlist = PhotoPlaylistExtractor.fromNote(ctrl.doc.text, ctrl.doc.path, page.repo.index)
+                        page.dialog = PageDialog.ViewImage(
+                            path = resolved,
+                            playlist = playlist,
+                            origin = com.fuan.notes.ui.page.PhotoLightboxOrigin.NOTE,
+                        )
+                    } else {
+                        page.notify("找不到图片：${event.target}", null, null)
+                    }
+                }
+            }
+
+            is WebBridgeEvent.TaskDone -> if (!latestInteractionLocked) onTaskDone()
+
+            is WebBridgeEvent.Shortcut -> {
+                if (!latestInteractionLocked) {
+                    handleShortcut(page, ctrl, event.name)
+                }
+            }
+
+            is WebBridgeEvent.Flush -> page.repo.flushAll()
+
+            is WebBridgeEvent.AiChangeBounds -> {
+                ctrl.activeChangeBounds = if (ctrl.ai?.draft != null) {
+                    ChangeViewportBounds(
+                        topPx = event.topPx,
+                        bottomPx = event.bottomPx,
+                        viewportHeightPx = event.viewportHeightPx,
+                        visible = event.visible,
+                    )
+                } else {
+                    null
+                }
+            }
+
+            is WebBridgeEvent.AiSelectChange -> ctrl.ai?.selectChange(event.index)
+
+            is WebBridgeEvent.Ready, is WebBridgeEvent.JsError -> Unit
+        }
+    }
+
+    private fun handleLink(page: PageState, target: String, newWindow: Boolean) {
+        if (NoteWebBridge.isExternalUrl(target)) {
+            runCatching {
+                context.startActivity(
+                    Intent(Intent.ACTION_VIEW, Uri.parse(target)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }.onFailure {
+                page.notify("无法打开外部链接", null, null)
+            }
+            return
+        }
+        val (noteTarget, heading) = NoteWebBridge.parseInternalLinkTarget(target)
+        page.followLink(noteTarget, heading, newWindow)
+    }
+
+    private fun handleShortcut(page: PageState, ctrl: EditorController, name: String) {
+        when (name) {
+            "cmdJ" -> ctrl.ai?.toggleCommandBar()
+            "cmdE" -> if (!page.editing) page.editing = true
+            "escape" -> {
+                if (page.editing && ctrl.ai?.commandBarOpen != true && !ctrl.toolbarPanelOpen) {
+                    page.editing = false
+                    page.repo.flushAll()
+                }
+            }
+            "fontUp" -> onChangeFontSize(EditorTypography.STEP)
+            "fontDown" -> onChangeFontSize(-EditorTypography.STEP)
+            "toggleTask" -> if (page.editing) ctrl.toggleTaskPrefix()
+        }
+    }
+
+    private class EditorAssetsPathHandler(
+        private val context: Context,
+    ) : WebViewAssetLoader.PathHandler {
+        override fun handle(path: String): WebResourceResponse {
+            val clean = path.trimStart('/')
+            val mime = ALLOWED_EDITOR_ASSETS[clean] ?: return NoteImageProvider.notFoundResponse()
+            return try {
+                val stream = context.assets.open("editor/$clean")
+                WebResourceResponse(mime, "utf-8", 200, "OK", emptyMap(), stream)
+            } catch (_: Exception) {
+                NoteImageProvider.notFoundResponse()
+            }
+        }
+    }
+}

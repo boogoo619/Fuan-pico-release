@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<manifest
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- 阿里云 OSS 手动同步（仅 HTTPS） -->
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- 矩阵模式：空间网格与手部追踪均为运行时权限，进入矩阵模式时才申请 -->
+    <uses-permission android:name="com.picovr.permission.SPATIAL_DATA"/>
+    <uses-permission android:name="com.picovr.permission.HAND_TRACKING"/>
+    <!-- 星图：眼动（路二，用来知道你正在看哪颗星；拒绝时退回系统悬停） -->
+    <uses-permission android:name="com.picovr.permission.EYE_TRACKING"/>
+    <!-- 星图 AI 的语音（star-map-ai.md 第 2 节）：第一次按「语音」时才申请；声音只送到设置里配置的阿里云语音识别 -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+    <!-- 空间双目相机：SpatialML VST 双目抓拍运行时权限 -->
+    <uses-permission android:name="android.permission.CAMERA"/>
+    <application
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
+        android:icon="@mipmap/ic_spatial_launcher"
+        android:label="@string/app_name"
+        android:name=".platform.SpatialApplication"
+        android:roundIcon="@mipmap/ic_spatial_launcher"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.FuanTheme"
+        tools:targetApi="31">
+        <activity
+            android:configChanges="screenLayout|screenSize|smallestScreenSize|orientation"
+            android:exported="true"
+            android:name=".platform.LaunchActivity"
+            android:theme="@style/Theme.FuanTheme">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+            <!-- 默认窗口：笔记窗口（1280×720dp，标题栏自动隐藏） -->
+            <meta-data
+                android:name="pico.spatial.windowcontainer.id"
+                android:value="main" />
+            <meta-data
+                android:name="pico.spatial.windowcontainer.style"
+                android:value="1" />
+            <meta-data
+                android:name="pico.spatial.windowcontainer.defaultsize"
+                android:value="1280x720" />
+            <meta-data
+                android:name="pico.spatial.windowcontainer.captionbar"
+                android:value="1" />
+        </activity>
+        <!-- 照片、文件选择器的转发窗口：独立任务 = 独立窗口（见 PickerWindow） -->
+        <activity
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:name=".ui.canvas.PickerHostActivity"
+            android:taskAffinity="com.fuan.notes.picker"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+        <meta-data
+            android:name="icon.3d.list"
+            android:resource="@array/icon_3d_list" />
+        <meta-data
+            android:name="icon.sdf.list"
+            android:resource="@array/icon_sdf_list" />
+    </application>
+</manifest>

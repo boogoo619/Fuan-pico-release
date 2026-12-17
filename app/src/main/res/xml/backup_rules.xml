@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?><!--
+   备份规则（API 30 及以下）。见 https://developer.android.com/guide/topics/data/autobackup
+-->
+<full-backup-content>
+    <!-- OSS 凭据用本机 Keystore 密钥加密，密钥不随备份迁移，恢复后无法解密，不备份 -->
+    <exclude domain="sharedpref" path="oss_credentials.xml"/>
+        <exclude domain="sharedpref" path="ai_credentials.xml"/>
+</full-backup-content>
