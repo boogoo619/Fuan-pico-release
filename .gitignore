@@ -30,5 +30,5 @@ google-services.json
 # PICO CLI & VibeLab local state (do NOT ignore vibelab.yaml)
 /.pico-env.json
 /.pico/
-/.vibelab/
+.vibelab/
 /assets/
