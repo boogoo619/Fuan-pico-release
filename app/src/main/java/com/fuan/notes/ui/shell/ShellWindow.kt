@@ -87,6 +87,7 @@ import com.fuan.notes.app.DebugProps
 import com.fuan.notes.app.Fuan
 import com.fuan.notes.core.ai.AgentOutcome
 import com.fuan.notes.core.ai.CanvasLightboxPhotoContext
+import com.fuan.notes.core.ai.SkillScene
 import com.fuan.notes.core.ai.VoiceAgentRunner
 import com.fuan.notes.core.canvas.CanvasItemKind
 import com.fuan.notes.core.editor.EditState
@@ -102,6 +103,8 @@ import com.fuan.notes.core.stereo.deliveryBehaviorFor
 import com.fuan.notes.core.stereo.formatNewPhotoNoteMarkdown
 import com.fuan.notes.core.stereo.suggestedPhotoNoteBaseName
 import com.fuan.notes.data.stereo.StereoDisplayCache
+import com.fuan.notes.data.ai.PlaygroundTargetHandle
+import com.fuan.notes.data.ai.SkillPlaygroundCoordinator
 import com.fuan.notes.ui.camera.CameraSessionCoordinator
 import com.fuan.notes.ui.starfield.StarFieldLauncher
 import com.fuan.notes.core.vault.FileKind
@@ -601,6 +604,54 @@ private fun WindowContainerScope.ShellContent(
     }
     val activeNoteAi = activePage?.takeIf { it.isNote }?.editor?.ai
     val activeCanvasAi = activePage?.takeIf { it.isCanvas }?.canvas?.ai
+
+    val playgroundWindowKey = remember(state) { "shell-${System.identityHashCode(state)}" }
+    val windowFocused by LocalSpatialContainerStateManager.current.isFocused
+    LaunchedEffect(windowFocused, playgroundWindowKey) {
+        if (windowFocused) SkillPlaygroundCoordinator.markFocused(playgroundWindowKey)
+    }
+    DisposableEffect(
+        playgroundWindowKey,
+        activePage,
+        activePage?.currentPath,
+        activeNoteAi,
+        activeCanvasAi,
+    ) {
+        val handle = when {
+            activePage != null && activePage.isNote && activeNoteAi != null -> {
+                val p = activePage.currentPath.orEmpty()
+                PlaygroundTargetHandle(
+                    windowKey = playgroundWindowKey,
+                    scene = SkillScene.NOTE,
+                    path = p,
+                    title = VaultPaths.fileName(p).ifEmpty { "当前笔记" },
+                    runSkill = { sk, trace -> activeNoteAi.runSkill(context, sk, trace) },
+                    undoLastTrial = { activeNoteAi.undoLastTrial() },
+                )
+            }
+            activePage != null && activePage.isCanvas && activeCanvasAi != null -> {
+                val p = activePage.currentPath.orEmpty()
+                PlaygroundTargetHandle(
+                    windowKey = playgroundWindowKey,
+                    scene = SkillScene.CANVAS,
+                    path = p,
+                    title = VaultPaths.fileName(p).ifEmpty { "当前画布" },
+                    runSkill = { sk, trace -> activeCanvasAi.runSkill(sk, trace) },
+                    undoLastTrial = { activeCanvasAi.undoLastTrial() },
+                )
+            }
+            else -> null
+        }
+        if (handle != null) {
+            SkillPlaygroundCoordinator.registerTarget(handle)
+        } else {
+            SkillPlaygroundCoordinator.unregisterTarget(playgroundWindowKey)
+        }
+        onDispose { }
+    }
+    DisposableEffect(playgroundWindowKey) {
+        onDispose { SkillPlaygroundCoordinator.unregisterTarget(playgroundWindowKey) }
+    }
     val noteImagePaths = remember(activePage?.editor?.doc?.text, activePage?.currentPath, state.repo.index) {
         val ctrl = activePage?.takeIf { it.isNote }?.editor ?: return@remember emptyList()
         PhotoPlaylistExtractor.fromNote(ctrl.doc.text, ctrl.doc.path, state.repo.index)

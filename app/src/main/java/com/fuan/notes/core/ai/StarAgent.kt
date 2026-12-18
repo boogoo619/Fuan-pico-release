@@ -82,7 +82,23 @@ class StarAgent(
     override suspend fun run(utterance: String): AgentOutcome =
         run(utterance, excludeOnboarding = false)
 
-    override suspend fun run(utterance: String, excludeOnboarding: Boolean): AgentOutcome {
+    override suspend fun run(utterance: String, excludeOnboarding: Boolean): AgentOutcome =
+        runInternal(utterance, excludeOnboarding, allowedTools = null, trace = null)
+
+    /** 在技能白名单沙箱下运行（记录逐步 Trace 并对未授权工具进行二次硬拦截）。 */
+    suspend fun runWithSkill(
+        utterance: String,
+        allowedTools: Set<AgentToolName>?,
+        trace: SkillTraceCollector?,
+        excludeOnboarding: Boolean = true,
+    ): AgentOutcome = runInternal(utterance, excludeOnboarding, allowedTools, trace)
+
+    private suspend fun runInternal(
+        utterance: String,
+        excludeOnboarding: Boolean,
+        allowedTools: Set<AgentToolName>?,
+        trace: SkillTraceCollector?,
+    ): AgentOutcome {
         stopAndWait()
         val text = utterance.trim()
         if (text.isEmpty()) {
@@ -97,7 +113,21 @@ class StarAgent(
             id = ++runId
             hist = history
         }
-        val run = AgentRun(model, judge, actions, index, tuning, events, book, id, scope, nowMillis, excludeOnboarding)
+        val run = AgentRun(
+            model = model,
+            judge = judge,
+            actions = actions,
+            index = index,
+            tuning = tuning,
+            events = events,
+            book = book,
+            request = id,
+            opScope = scope,
+            nowMillis = nowMillis,
+            excludeOnboarding = excludeOnboarding,
+            allowedTools = allowedTools,
+            trace = trace,
+        )
         // ATOMIC：即使还没开始就被停止，执行体也会进去、接住取消、给出「停止」的结果。
         val job = scope.launch(start = CoroutineStart.ATOMIC) {
             // 执行体自己接住取消与星图实现抛出的异常；这里再兜一层，免得异常漏到作用域外让应用崩溃
@@ -179,6 +209,8 @@ internal class AgentRun(
     private val opScope: CoroutineScope,
     private val nowMillis: () -> Long = System::currentTimeMillis,
     private val excludeOnboarding: Boolean = false,
+    private val allowedTools: Set<AgentToolName>? = null,
+    private val trace: SkillTraceCollector? = null,
 ) {
     /** 本次请求的可变状态。 */
     class State {
@@ -224,7 +256,7 @@ internal class AgentRun(
         } catch (e: Exception) {
             return finish(st, AgentOutcome.Failed(actionError(e)))
         }
-        val tools = AgentToolSchemas.all
+        val tools = AgentToolSchemas.forStarMap(allowedTools)
         val system = jobj("role" to "system", "content" to AgentPrompt.system(index, tuning.relevance))
 
         while (true) {
@@ -294,17 +326,27 @@ internal class AgentRun(
 
     // —— 一轮 ——
 
+    private fun isAllowed(name: AgentToolName): Boolean =
+        name in AgentToolName.starMap && (allowedTools == null || name in allowedTools)
+
     /** 读类连续的一段并行执行；看类、写类按调用顺序逐个执行。结果写进 [replies]（被停止时已完成的留着）。 */
     private suspend fun executeRound(calls: List<LlmToolCall>, st: State, replies: MutableMap<String, JObject>) {
         var i = 0
         while (i < calls.size) {
             if (!active()) return
             val name = AgentToolName.of(calls[i].name)
+            if (name != null && !isAllowed(name)) {
+                val msg = "技能白名单未授权工具：${calls[i].name}"
+                trace?.recordBlocked(calls[i].name, msg)
+                replies[calls[i].id] = jobj("error" to msg)
+                i++
+                continue
+            }
             if (name?.kind == AgentToolKind.READ) {
                 val batch = mutableListOf<Pair<LlmToolCall, AgentToolName>>()
                 while (i < calls.size) {
                     val n = AgentToolName.of(calls[i].name)
-                    if (n?.kind != AgentToolKind.READ) break
+                    if (n?.kind != AgentToolKind.READ || !isAllowed(n)) break
                     batch += calls[i] to n
                     i++
                 }
@@ -314,6 +356,7 @@ internal class AgentRun(
             val call = calls[i]
             i++
             if (name == null) {
+                trace?.recordBlocked(call.name, "未知或不支持的工具：${call.name}")
                 replies[call.id] = jobj("error" to "没有这个工具：${call.name}")
                 continue
             }
@@ -324,7 +367,29 @@ internal class AgentRun(
             }
             events.emit(AgentEvent.ToolStarted(name))
             events.emit(AgentEvent.Phase(AgentPhase.forTool(name)))
-            replies[call.id] = if (name.kind == AgentToolKind.LOOK) executeLook(name, args, st) else executeWrite(name, args, st)
+            val t0 = nowMillis()
+            val reply = if (name.kind == AgentToolKind.LOOK) executeLook(name, args, st) else executeWrite(name, args, st)
+            trace?.recordStep(
+                toolName = name.raw,
+                summary = summarizeStarTool(name, reply),
+                durationMs = nowMillis() - t0,
+                error = reply["error"].str,
+            )
+            replies[call.id] = reply
+        }
+    }
+
+    private fun summarizeStarTool(name: AgentToolName, reply: JObject): String {
+        reply["error"].str?.let { return "失败：$it" }
+        return when (name) {
+            AgentToolName.SEARCH_NOTES -> "搜索匹配 ${reply["results"].list?.size ?: 0} 篇"
+            AgentToolName.READ_NOTES -> "读取 ${reply["notes"].list?.size ?: 0} 篇笔记"
+            AgentToolName.CLASSIFY_NOTES -> "归类 ${reply["items"].list?.size ?: 0} 篇"
+            AgentToolName.GATHER -> "聚拢 ${reply["groups"].list?.size ?: 0} 组星团"
+            AgentToolName.SET_TAGS -> "更新 ${reply["changed"].list?.size ?: 0} 篇标签"
+            AgentToolName.CREATE_NOTE_FROM -> "合成新笔记 ${reply["path"].str ?: ""}".trim()
+            AgentToolName.CREATE_CANVAS -> "创建画布 ${reply["path"].str ?: ""}".trim()
+            else -> SpatialSkillSandbox.describeTool(name.raw).label
         }
     }
 
@@ -358,7 +423,8 @@ internal class AgentRun(
         val outputs = coroutineScope {
             parsed.map { (id, name, args) ->
                 async {
-                    when (name) {
+                    val t0 = nowMillis()
+                    val out = when (name) {
                         AgentToolName.SEARCH_NOTES -> search(args, collector).let { (reply, scores) -> ReadOutput.Search(id, reply, scores) }
                         AgentToolName.READ_NOTES -> ReadOutput.Other(id, readNotes(args))
                         AgentToolName.READ_CANVAS -> ReadOutput.Other(id, canvas.readCanvas(args, canvases))
@@ -366,6 +432,17 @@ internal class AgentRun(
                         AgentToolName.READ_IMAGE -> ReadOutput.Other(id, jobj("error" to "星图里不能用这个工具"))
                         else -> ReadOutput.Other(id, jobj("error" to "不是读类工具"))
                     }
+                    val reply = when (out) {
+                        is ReadOutput.Search -> out.reply
+                        is ReadOutput.Other -> out.reply
+                    }
+                    trace?.recordStep(
+                        toolName = name.raw,
+                        summary = summarizeStarTool(name, reply),
+                        durationMs = nowMillis() - t0,
+                        error = reply["error"].str,
+                    )
+                    out
                 }
             }.awaitAll()
         }

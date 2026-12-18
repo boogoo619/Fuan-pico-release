@@ -9,6 +9,7 @@ enum class SettingsTab(val label: String) {
     VAULTS("仓库"),
     SYNC("云同步"),
     AI("AI 服务"),
+    SKILLS("AI 技能"),
 }
 
 /**

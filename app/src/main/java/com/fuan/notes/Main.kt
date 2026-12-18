@@ -19,6 +19,7 @@ import com.fuan.notes.data.WindowPlacementPrefs
 import com.fuan.notes.ui.camera.CameraStage
 import com.fuan.notes.ui.photo.PhotoStandaloneWindow
 import com.fuan.notes.ui.shell.ShellWindow
+import com.fuan.notes.ui.skills.SkillPlaygroundWindow
 import com.fuan.notes.ui.starfield.StarFieldDebugHook
 import com.fuan.notes.ui.starfield.StarFieldStage
 import com.fuan.notes.ui.tabletop.TabletopVolumeWindow
@@ -92,6 +93,18 @@ fun mainApp(scope: SpatialAppScope) =
                 initialPath = bundle?.getString(Fuan.ARG_PATH),
                 initialPlaylist = bundle?.getStringArrayList(Fuan.ARG_PLAYLIST),
             )
+            MatrixWindowHook()
+        }
+
+        // 独立「技能实验室（Skill Playground）」窗口：面向极客与创作者的跨窗 AI 调试台
+        WindowContainer(
+            id = Fuan.SKILL_PLAYGROUND_WINDOW,
+            form = Form.Planar,
+            defaultSize = WindowContainerSize(width = 860.dp, height = 620.dp),
+            defaultCaptionBarType = CaptionBarType.AutomaticHide,
+            placement = { resolveNewWindowPlacement() },
+        ) {
+            SkillPlaygroundWindow()
             MatrixWindowHook()
         }
 

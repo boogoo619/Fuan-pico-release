@@ -43,6 +43,8 @@ object Fuan {
     const val PHOTO_WINDOW = "photo"
     /** 桌面沙盘 Volumetric 窗口的容器 id。 */
     const val TABLETOP_WINDOW = "tabletop_window"
+    /** 独立空间 AI 技能实验室窗口的容器 id。 */
+    const val SKILL_PLAYGROUND_WINDOW = "skill_playground"
     const val ARG_PATH = "path"
     const val ARG_PLAYLIST = "playlist"
 
@@ -171,6 +173,7 @@ object Fuan {
             withContext(NonCancellable) {
                 com.fuan.notes.ui.starfield.StarFieldLauncher.clearPendingNavigation()
                 com.fuan.notes.ui.camera.CameraSessionCoordinator.clearForVaultSwitch()
+                com.fuan.notes.data.ai.SkillPlaygroundCoordinator.clearForVaultSwitch()
                 vaults = withContext(Dispatchers.IO) { checkNotNull(catalogStore).select(catalog, id) }
                 repository = repo
             }
@@ -187,6 +190,7 @@ object Fuan {
                 val repo = openRepository(next.current).also { it.load() }
                 com.fuan.notes.ui.starfield.StarFieldLauncher.clearPendingNavigation()
                 com.fuan.notes.ui.camera.CameraSessionCoordinator.clearForVaultSwitch()
+                com.fuan.notes.data.ai.SkillPlaygroundCoordinator.clearForVaultSwitch()
                 vaults = next
                 repository = repo
             }
@@ -357,5 +361,10 @@ object Fuan {
             path,
             Bundle().apply { putString(ARG_PATH, path) },
         )
+    }
+
+    /** 打开独立空间 AI 技能实验室窗口（单实例复用，按本设备设置浮于当前聚焦窗口左侧或右侧）。 */
+    fun openSkillPlayground(navigator: SpatialNavigator) {
+        navigator.openWindowContainer(SKILL_PLAYGROUND_WINDOW, SKILL_PLAYGROUND_WINDOW, null)
     }
 }

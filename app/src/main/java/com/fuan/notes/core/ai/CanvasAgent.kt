@@ -127,10 +127,31 @@ class CanvasAgent(
     override suspend fun run(utterance: String): AgentOutcome =
         runWithPhotoContext(utterance, preReadImages = emptyMap(), lightboxContext = null)
 
+    /** 在技能白名单沙箱下运行（记录逐步 Trace 并对未授权工具进行二次硬拦截）。 */
+    suspend fun runWithSkill(
+        utterance: String,
+        allowedTools: Set<AgentToolName>?,
+        trace: SkillTraceCollector?,
+    ): AgentOutcome = runInternal(
+        utterance = utterance,
+        preReadImages = emptyMap(),
+        lightboxContext = null,
+        allowedTools = allowedTools,
+        trace = trace,
+    )
+
     suspend fun runWithPhotoContext(
         utterance: String,
         preReadImages: Map<String, VisionResult> = emptyMap(),
         lightboxContext: CanvasLightboxPhotoContext? = null,
+    ): AgentOutcome = runInternal(utterance, preReadImages, lightboxContext, allowedTools = null, trace = null)
+
+    private suspend fun runInternal(
+        utterance: String,
+        preReadImages: Map<String, VisionResult>,
+        lightboxContext: CanvasLightboxPhotoContext?,
+        allowedTools: Set<AgentToolName>?,
+        trace: SkillTraceCollector?,
     ): AgentOutcome {
         stopAndWait()
         val text = utterance.trim()
@@ -157,6 +178,9 @@ class CanvasAgent(
             visionSession = vision?.let { VisionReadSession(it) },
             preReadImages = preReadImages,
             lightboxContext = lightboxContext,
+            allowedTools = allowedTools,
+            trace = trace,
+            nowMillis = nowMillis,
         )
         val job = scope.launch(start = CoroutineStart.ATOMIC) {
             val r = try {
@@ -219,6 +243,9 @@ internal class CanvasAgentRun(
     private val visionSession: VisionReadSession? = null,
     private val preReadImages: Map<String, VisionResult> = emptyMap(),
     private val lightboxContext: CanvasLightboxPhotoContext? = null,
+    private val allowedTools: Set<AgentToolName>? = null,
+    private val trace: SkillTraceCollector? = null,
+    private val nowMillis: () -> Long = System::currentTimeMillis,
 ) {
     private val index: VaultIndex get() = reads.index
     private val book: ResultBook get() = reads.book
@@ -276,7 +303,7 @@ internal class CanvasAgentRun(
         preReadImages.forEach { (p, vr) -> st.imageReads[p] = vr }
 
         st.messages += jobj("role" to "user", "content" to CanvasPrompt.userMessage(utterance, st.snapshot, st.scope, preReadImages, lightboxContext))
-        val tools = AgentToolSchemas.canvas
+        val tools = AgentToolSchemas.forCanvas(allowedTools)
         val systemText = buildString {
             append(CanvasPrompt.system(index))
             if (lightboxContext != null) {
@@ -341,14 +368,23 @@ internal class CanvasAgentRun(
 
     private fun parseArgs(call: LlmToolCall): JObject? = AiJson.parseOrNull(call.arguments.ifEmpty { "{}" }).obj
 
+    private fun isAllowed(name: AgentToolName): Boolean =
+        name in AgentToolName.canvas && (allowedTools == null || name in allowedTools)
+
     private suspend fun executeRound(calls: List<LlmToolCall>, st: State, replies: MutableMap<String, JObject>) {
         var i = 0
         while (i < calls.size) {
             if (!active()) return
             val call = calls[i]
             val name = AgentToolName.of(call.name)
-            if (name == null || name !in AgentToolName.canvas) {
-                replies[call.id] = jobj("error" to "画布里没有这个工具：${call.name}")
+            if (name == null || !isAllowed(name)) {
+                val msg = if (name == null || name !in AgentToolName.canvas) {
+                    "画布里没有这个工具：${call.name}"
+                } else {
+                    "技能白名单未授权工具：${call.name}"
+                }
+                trace?.recordBlocked(call.name, msg)
+                replies[call.id] = jobj("error" to msg)
                 i++
                 continue
             }
@@ -356,7 +392,7 @@ internal class CanvasAgentRun(
                 val batch = mutableListOf<Pair<LlmToolCall, AgentToolName>>()
                 while (i < calls.size) {
                     val n = AgentToolName.of(calls[i].name)
-                    if (n == null || n.kind != AgentToolKind.READ || n !in AgentToolName.canvas) break
+                    if (n == null || n.kind != AgentToolKind.READ || !isAllowed(n)) break
                     batch += calls[i] to n
                     i++
                 }
@@ -371,7 +407,29 @@ internal class CanvasAgentRun(
             }
             events.emit(AgentEvent.ToolStarted(name))
             events.emit(AgentEvent.Phase(AgentPhase.forTool(name)))
-            replies[call.id] = execute(name, args, st)
+            val t0 = nowMillis()
+            val reply = execute(name, args, st)
+            trace?.recordStep(
+                toolName = name.raw,
+                summary = summarizeCanvasTool(name, reply),
+                durationMs = nowMillis() - t0,
+                error = reply["error"].str,
+            )
+            replies[call.id] = reply
+        }
+    }
+
+    private fun summarizeCanvasTool(name: AgentToolName, reply: JObject): String {
+        reply["error"].str?.let { return "失败：$it" }
+        return when (name) {
+            AgentToolName.READ_CANVAS -> "读取画布 ${reply["nodes"].list?.size ?: 0} 个节点"
+            AgentToolName.SEARCH_NOTES -> "搜索匹配 ${reply["results"].list?.size ?: 0} 篇"
+            AgentToolName.READ_NOTES -> "读取 ${reply["notes"].list?.size ?: 0} 篇笔记"
+            AgentToolName.CLASSIFY_NOTES -> "归类 ${reply["items"].list?.size ?: 0} 个对象"
+            AgentToolName.CANVAS_ORGANIZE -> "CanvasLayout 成组重排"
+            AgentToolName.CANVAS_ADD -> "向画布加入对象"
+            AgentToolName.CANVAS_CONNECT -> "补充画布连线"
+            else -> SpatialSkillSandbox.describeTool(name.raw).label
         }
     }
 
@@ -399,7 +457,8 @@ internal class CanvasAgentRun(
         val outputs = coroutineScope {
             parsed.map { (id, name, args) ->
                 async {
-                    when (name) {
+                    val t0 = nowMillis()
+                    val out = when (name) {
                         AgentToolName.SEARCH_NOTES -> {
                             val (reply, scores) = reads.search(args, collector)
                             if (!reply.containsKey("_fatal")) events.emit(AgentEvent.SearchFinished(scores))
@@ -411,6 +470,13 @@ internal class CanvasAgentRun(
                         AgentToolName.CLASSIFY_NOTES -> Triple(id, classify(args, doc, scope, st), emptyList<String>())
                         else -> Triple(id, jobj("error" to "画布里不能用这个读类工具：${name.raw}"), emptyList<String>())
                     }
+                    trace?.recordStep(
+                        toolName = name.raw,
+                        summary = summarizeCanvasTool(name, out.second),
+                        durationMs = nowMillis() - t0,
+                        error = out.second["error"].str,
+                    )
+                    out
                 }
             }.awaitAll()
         }

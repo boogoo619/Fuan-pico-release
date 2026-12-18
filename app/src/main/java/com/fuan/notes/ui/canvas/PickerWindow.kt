@@ -10,7 +10,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import kotlinx.coroutines.Job
 
-enum class PickerKind { PHOTOS, FILES, MODELS }
+enum class PickerKind { PHOTOS, FILES, MODELS, MARKDOWN_IMPORT, MARKDOWN_EXPORT }
 
 /** 选择器中因格式不支持而被拒绝的文件描述。 */
 data class PickerRejection(
@@ -36,15 +36,62 @@ object PickerWindow {
         openInternal(context, kind, onRejected = null, onPicked = onPicked)
     }
 
-    /**
-     * 打开三维模型选择器（仅允许 `.glb` 与 `.usdz`，显式拒绝非自包含的 `.gltf` 及其他扩展名）。
-     */
+    private var pendingExportContent: String? = null
+    private var pendingExportCallback: ((Boolean, String) -> Unit)? = null
+
+    /** 打开三维模型选择器（仅允许 `.glb` 与 `.usdz`，显式拒绝非自包含的 `.gltf` 及其他扩展名）。 */
     fun openModels(
         context: Context,
         onRejected: (List<PickerRejection>) -> Unit = {},
         onPicked: (List<Uri>) -> Job?,
     ) {
         openInternal(context, PickerKind.MODELS, onRejected = onRejected, onPicked = onPicked)
+    }
+
+    /** 打开 Markdown 技能文件选择器。 */
+    fun openMarkdownImport(context: Context, onPicked: (Uri) -> Job?) {
+        openInternal(context, PickerKind.MARKDOWN_IMPORT, onRejected = null) { uris ->
+            val first = uris.firstOrNull() ?: return@openInternal null
+            onPicked(first)
+        }
+    }
+
+    /** 打开系统保存对话框导出单个 `.md` 技能文件。 */
+    fun exportMarkdown(
+        context: Context,
+        suggestedFileName: String,
+        content: String,
+        onDone: (Boolean, String) -> Unit,
+    ) {
+        pendingExportContent = content
+        pendingExportCallback = onDone
+        val safeName = suggestedFileName.trim().ifEmpty { "fuan-skill.md" }.let {
+            if (it.endsWith(".md", ignoreCase = true)) it else "$it.md"
+        }
+        context.startActivity(
+            Intent(context, PickerHostActivity::class.java)
+                .putExtra(KIND, PickerKind.MARKDOWN_EXPORT.name)
+                .putExtra(EXPORT_NAME, safeName)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK),
+        )
+    }
+
+    internal fun deliverExport(context: Context, uri: Uri?) {
+        val text = pendingExportContent
+        val cb = pendingExportCallback
+        pendingExportContent = null
+        pendingExportCallback = null
+        if (uri == null || text == null) {
+            cb?.invoke(false, "已取消导出")
+            return
+        }
+        val ok = runCatching {
+            context.contentResolver.openOutputStream(uri)?.use { out ->
+                out.write(text.toByteArray(Charsets.UTF_8))
+                out.flush()
+            } ?: error("无法打开写入流")
+        }.isSuccess
+        cb?.invoke(ok, if (ok) "已导出技能文件" else "导出失败，请检查存储权限")
     }
 
     private fun openInternal(
@@ -124,12 +171,20 @@ object PickerWindow {
     }
 
     internal const val KIND = "kind"
+    internal const val EXPORT_NAME = "export_name"
 }
 
 /** 独立任务里的转发窗口：打开选择器、收结果、交回、关闭。 */
 class PickerHostActivity : ComponentActivity() {
     private val photos = registerForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(20)) { done(it) }
     private val files = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { done(it) }
+    private val markdownImport = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        done(listOfNotNull(uri))
+    }
+    private val markdownExport = registerForActivityResult(ActivityResultContracts.CreateDocument("text/markdown")) { uri ->
+        PickerWindow.deliverExport(this, uri)
+        finish()
+    }
 
     private fun currentKind(): PickerKind =
         intent.getStringExtra(PickerWindow.KIND)?.let { raw ->
@@ -143,6 +198,8 @@ class PickerHostActivity : ComponentActivity() {
             PickerKind.FILES -> files.launch(arrayOf("image/*"))
             PickerKind.MODELS -> files.launch(arrayOf("*/*"))
             PickerKind.PHOTOS -> photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            PickerKind.MARKDOWN_IMPORT -> markdownImport.launch(arrayOf("text/markdown", "text/plain", "*/*"))
+            PickerKind.MARKDOWN_EXPORT -> markdownExport.launch(intent.getStringExtra(PickerWindow.EXPORT_NAME) ?: "fuan-skill.md")
         }
     }
 

@@ -64,9 +64,11 @@ import com.fuan.notes.app.DebugProps
 import com.fuan.notes.app.Fuan
 import com.fuan.notes.core.ai.AgentEvent
 import com.fuan.notes.core.ai.AgentPhase
+import com.fuan.notes.core.ai.SkillTraceCollector
 import com.fuan.notes.core.ai.StarGroup
 import com.fuan.notes.core.ai.StarRestoreScope
 import com.fuan.notes.core.ai.StarScript
+import com.fuan.notes.data.ai.SkillPlaygroundCoordinator
 import com.fuan.notes.core.starfield.DEG
 import com.fuan.notes.core.starfield.StarFieldArrangement
 import com.fuan.notes.core.starfield.StarFieldCardSize
@@ -520,6 +522,9 @@ private fun StarFieldContent(repo: VaultRepository, selectPath: String?, session
                 controller?.closeAllCards()
                 repo.flushAll()
                 ai?.let { a -> kotlinx.coroutines.MainScope().launch { a.exitStarMap() } }
+                if (SkillPlaygroundCoordinator.starTrialRunning) {
+                    SkillPlaygroundCoordinator.cancelStarTrial()
+                }
                 if (StarFieldLauncher.actions === controller) {
                     StarFieldLauncher.actions = null
                 }
@@ -659,6 +664,8 @@ private fun StarFieldContent(repo: VaultRepository, selectPath: String?, session
             val text = ctl?.reflectionText
             if (ctl != null && text != null) {
                 val density = LocalDensity.current
+                var saveSkillStatus by remember(text) { mutableStateOf<String?>(null) }
+                val starAi = ai
                 StarReflectionView(
                     text = text,
                     scrollState = reflectionScroll,
@@ -667,6 +674,15 @@ private fun StarFieldContent(repo: VaultRepository, selectPath: String?, session
                         triggerStarVoice()
                     },
                     onDismiss = { ctl.dismissReflection() },
+                    onSaveAsSkill = if (starAi?.lastSuccessfulRun != null) {
+                        {
+                            saveSkillStatus = "正在提炼技能…"
+                            starAi.captureLastRunAsSkill { _, msg ->
+                                saveSkillStatus = msg
+                            }
+                        }
+                    } else null,
+                    saveStatusText = saveSkillStatus,
                     modifier = Modifier.onSizeChanged { size ->
                         val hDp = with(density) { size.height.toDp().value }
                         if (hDp > 0f) reflectionMeasuredHeightDp = hDp
@@ -1083,6 +1099,19 @@ private fun StarFieldContent(repo: VaultRepository, selectPath: String?, session
                 StarFieldLauncher.actions = ctl
             }
             StarPermissions.requestMissing(context)
+            val pendingTrial = SkillPlaygroundCoordinator.consumePendingStarTrial()
+            if (pendingTrial != null) {
+                scope.launch {
+                    val collector = SkillTraceCollector(pendingTrial.sanitizedTools().toSet())
+                    val report = runCatching {
+                        aiCtl.runSkillSuspend(pendingTrial, collector)
+                    }.getOrElse { e ->
+                        if (e is CancellationException) throw e
+                        collector.buildReport(pendingTrial, "全空间星图", e.message ?: "星图试跑异常", succeeded = false)
+                    }
+                    SkillPlaygroundCoordinator.recordStarTrialTrace(report)
+                }
+            }
         } catch (ce: CancellationException) {
             if (scene !== s) {
                 runCatching { s.dispose() }

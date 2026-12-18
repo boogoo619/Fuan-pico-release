@@ -315,8 +315,16 @@ object AgentToolSchemas {
     /** 星图里的工具定义。 */
     val all: List<JObject> by lazy { AgentToolName.starMap.map(::definition) }
 
+    /** 按白名单裁剪星图工具定义（null 表示全量）。 */
+    fun forStarMap(allowed: Set<AgentToolName>?): List<JObject> =
+        if (allowed == null) all else AgentToolName.starMap.filter { it in allowed }.map(::definition)
+
     /** 画布里的工具定义：搜索不点亮星、不暴露 canvas 参数（画布里只能改当前画布）、归类可以直接归画布对象（与 visionOS `canvasDefinition` 同文）。 */
     val canvas: List<JObject> by lazy { AgentToolName.canvas.map(::canvasDefinition) }
+
+    /** 按白名单裁剪画布工具定义（null 表示全量）。 */
+    fun forCanvas(allowed: Set<AgentToolName>?): List<JObject> =
+        if (allowed == null) canvas else AgentToolName.canvas.filter { it in allowed }.map(::canvasDefinition)
 
     fun canvasDefinition(name: AgentToolName): JObject {
         return when (name) {

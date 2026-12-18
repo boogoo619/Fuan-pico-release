@@ -161,6 +161,14 @@ class CanvasAiController(private val state: CanvasState, private val context: Co
     var photoIntentTarget by mutableStateOf<Pair<List<String>, List<String>>?>(null)
         private set
 
+    data class CanvasSuccessfulRun(val utterance: String, val usedTools: List<String>, val summary: String)
+
+    var lastSuccessfulRun by mutableStateOf<CanvasSuccessfulRun?>(null)
+        private set
+    private var activeRunUtterance: String? = null
+    private var activeRunIsSkill: Boolean = false
+    private val activeRunTools = ArrayList<String>()
+
     private val scope = CoroutineScope(
         SupervisorJob() + Dispatchers.Main.immediate + CoroutineExceptionHandler { _, e -> Log.e(TAG, "画布 AI 出错：${e.javaClass.simpleName}") },
     )
@@ -189,9 +197,55 @@ class CanvasAiController(private val state: CanvasState, private val context: Co
         scope.launch {
             events.stream().collect { e ->
                 when (e) {
+                    is AgentEvent.RequestStarted -> {
+                        activeRunTools.clear()
+                    }
+                    is AgentEvent.ToolStarted -> {
+                        activeRunTools += e.tool.raw
+                    }
+                    is AgentEvent.Finished -> {
+                        val u = activeRunUtterance ?: if (!activeRunIsSkill && activeRunTools.isNotEmpty()) {
+                            "画布指令（${activeRunTools.distinct().joinToString("、")}）"
+                        } else null
+                        if (!activeRunIsSkill && u != null && e.outcome is AgentOutcome.Completed && activeRunTools.isNotEmpty()) {
+                            lastSuccessfulRun = CanvasSuccessfulRun(
+                                utterance = u,
+                                usedTools = activeRunTools.distinct(),
+                                summary = "已完成画布操作（${activeRunTools.distinct().size} 项工具）",
+                            )
+                        }
+                        activeRunUtterance = null
+                        activeRunIsSkill = false
+                    }
+                    else -> Unit
+                }
+                when (e) {
                     is AgentEvent.Phase -> Log.i(TAG, "阶段：${e.phase}")
                     is AgentEvent.ToolStarted -> Log.i(TAG, "工具：${e.tool.raw}")
                     is AgentEvent.Finished -> Log.i(TAG, "结束：${e.outcome.phase}")
+                    else -> Unit
+                }
+                when (e) {
+                    is AgentEvent.RequestStarted -> {
+                        activeRunTools.clear()
+                    }
+                    is AgentEvent.ToolStarted -> {
+                        activeRunTools += e.tool.raw
+                    }
+                    is AgentEvent.Finished -> {
+                        val u = activeRunUtterance ?: if (!activeRunIsSkill && activeRunTools.isNotEmpty()) {
+                            "画布指令（${activeRunTools.distinct().joinToString("、")}）"
+                        } else null
+                        if (!activeRunIsSkill && u != null && e.outcome is AgentOutcome.Completed && activeRunTools.isNotEmpty()) {
+                            lastSuccessfulRun = CanvasSuccessfulRun(
+                                utterance = u,
+                                usedTools = activeRunTools.distinct(),
+                                summary = "已完成画布操作（${activeRunTools.distinct().size} 项工具）",
+                            )
+                        }
+                        activeRunUtterance = null
+                        activeRunIsSkill = false
+                    }
                     else -> Unit
                 }
                 when (e) {
@@ -303,12 +357,89 @@ class CanvasAiController(private val state: CanvasState, private val context: Co
             state.panel = null
             val r = ensureAgent()
             agent?.updateIndex(repo.index)
+            activeRunUtterance = text
+            activeRunIsSkill = false
             job = scope.launch {
                 events.emit(AgentEvent.Phase(AgentPhase.UNDERSTANDING))
                 r.run(text)
             }
         }
         return job
+    }
+
+    /** 右栏快捷触发已保存的画布技能。 */
+    fun launchSkill(skill: com.fuan.notes.core.ai.SpatialSkill): Job? {
+        AiServices.init(context)
+        if (!canRunText) {
+            state.page.notify("请在设置 → AI 服务中配置大模型", null, null)
+            return null
+        }
+        var job: Job? = null
+        CloudAiConsent.runWithConsent(context) {
+            if (disposed || !scope.isActive) return@runWithConsent
+            state.finishEditing()
+            state.panel = null
+            ensureAgent()
+            val a = agent ?: return@runWithConsent
+            a.updateIndex(repo.index)
+            activeRunUtterance = skill.body
+            activeRunIsSkill = true
+            val allowed = com.fuan.notes.core.ai.SpatialSkillSandbox.agentToolsFor(
+                com.fuan.notes.core.ai.SkillScene.CANVAS,
+                skill.sanitizedTools(),
+            )
+            runner?.stop()
+            job = scope.launch {
+                events.emit(AgentEvent.Busy(true))
+                try {
+                    events.emit(AgentEvent.Phase(AgentPhase.UNDERSTANDING))
+                    a.runWithSkill(skill.body, allowedTools = allowed, trace = null)
+                } finally {
+                    events.emit(AgentEvent.Busy(false))
+                }
+            }
+        }
+        return job
+    }
+
+    /** 供独立「技能实验室」跨窗挂起试跑当前画布并返回真实 Tool Trace。 */
+    suspend fun runSkill(
+        skill: com.fuan.notes.core.ai.SpatialSkill,
+        trace: com.fuan.notes.core.ai.SkillTraceCollector,
+    ): com.fuan.notes.core.ai.SkillTraceReport {
+        val targetTitle = com.fuan.notes.core.vault.VaultPaths.title(document.path).ifEmpty { "当前画布" }
+        AiServices.init(context)
+        if (!canRunText) {
+            return trace.buildReport(skill, targetTitle, "尚未配置大模型", succeeded = false)
+        }
+        state.finishEditing()
+        state.panel = null
+        ensureAgent()
+        val a = agent ?: return trace.buildReport(skill, targetTitle, "画布控制器未就绪", succeeded = false)
+        a.updateIndex(repo.index)
+        activeRunUtterance = skill.body
+        activeRunIsSkill = true
+        val allowed = com.fuan.notes.core.ai.SpatialSkillSandbox.agentToolsFor(
+            com.fuan.notes.core.ai.SkillScene.CANVAS,
+            skill.sanitizedTools(),
+        )
+        runner?.stop()
+        events.emit(AgentEvent.Busy(true))
+        val outcome = try {
+            events.emit(AgentEvent.Phase(AgentPhase.UNDERSTANDING))
+            a.runWithSkill(skill.body, allowedTools = allowed, trace = trace)
+        } finally {
+            events.emit(AgentEvent.Busy(false))
+        }
+        val summary = when (outcome) {
+            is AgentOutcome.Completed -> "试跑完成（${trace.usedToolsSnapshot().size} 步工具调用）"
+            AgentOutcome.NotFound -> "未找到可操作对象或画布为空"
+            AgentOutcome.Stopped -> "试跑已停止"
+            AgentOutcome.DidNotHear -> "未执行有效指令"
+            AgentOutcome.StepLimit -> "达到步数上限"
+            is AgentOutcome.Failed -> "试跑出错"
+        }
+        return trace.buildReport(skill, targetTitle, summary, succeeded = outcome is AgentOutcome.Completed)
     }
 
     fun openPhotoIntent(paths: List<String>, nodeIds: List<String> = emptyList()) {
@@ -399,6 +530,7 @@ class CanvasAiController(private val state: CanvasState, private val context: Co
     fun stop() {
         isListening = false
         runner?.stop()
+        agent?.stop()
     }
 
     /** 页面离开（切走、关标签）：中断请求、放开编辑锁；已经生效的改动保留，撤销仍可用。 */
@@ -409,6 +541,7 @@ class CanvasAiController(private val state: CanvasState, private val context: Co
         disposed = true
         isListening = false
         runner?.stop()
+        agent?.stop()
         val r = runner
         // 退出要挂起（等 Agent 收尾），不随页面的作用域一起取消
         CoroutineScope(Dispatchers.Main).launch { runCatching { r?.exit() } }
@@ -616,6 +749,20 @@ class CanvasAiController(private val state: CanvasState, private val context: Co
     }
 
     fun answerConfirm(ok: Boolean) { confirmRequest?.second?.complete(ok) }
+
+    /** 供技能工坊第 4 步底栏「撤销刚才改动」一键调用。 */
+    fun undoLastTrial(): Boolean {
+        if (document.aiStepOnTop) {
+            state.undo()
+            return true
+        }
+        val renameRec = lastRename?.takeIf { document.path == it.newPath }
+        if (renameRec != null) {
+            undoRename(renameRec)
+            return true
+        }
+        return false
+    }
 
     // —— 动效（第 3 节「画布上配合的动效」）——
 

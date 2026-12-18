@@ -33,6 +33,13 @@ internal data class NoteAiInspectorItem(
     val result: NoteAiResult,
 )
 
+/** 最近一次非技能触发且成功执行的笔记 AI 记录，供「✨ 存为技能」一键提炼。 */
+internal data class NoteSuccessfulRun(
+    val utterance: String,
+    val usedTools: List<String>,
+    val summary: String,
+)
+
 internal fun appendInspectorItem(
     items: MutableList<NoteAiInspectorItem>,
     nextId: Long,
@@ -191,6 +198,8 @@ internal class NoteAiController(
         private set
     var creatingNewNote by mutableStateOf(false)
         private set
+    var lastSuccessfulRun by mutableStateOf<NoteSuccessfulRun?>(null)
+        private set
 
     val busy get() = work != VoiceAgentRunner.State.IDLE
     val listening get() = work == VoiceAgentRunner.State.LISTENING
@@ -298,6 +307,69 @@ internal class NoteAiController(
                 voice.run(text)
             }
         }
+    }
+
+    /** 右栏一键触发已保存的笔记技能。 */
+    fun launchSkill(context: Context, skill: SpatialSkill) {
+        val savedPinned = pinnedSelection
+        dismissCommandBar(restoreFocus = false)
+        CloudAiConsent.runWithConsent(context) {
+            if (!scope.isActive || page.editor !== editor) return@runWithConsent
+            AiServices.init(context)
+            VoicePrefs.init(context)
+            SoundPrefs.init(context)
+            val config = AiServices.config
+            if (!config.isConfigured(AiService.LLM)) {
+                page.notify("请在设置 → AI 服务中配置大模型", null, null)
+                return@runWithConsent
+            }
+            val collector = SkillTraceCollector(skill.sanitizedTools().toSet())
+            val voice = start(
+                model = OpenAiChatModel(config),
+                pinnedSelection = savedPinned,
+                allowedTools = skill.sanitizedTools().toSet(),
+                trace = collector,
+                isSkillRun = true,
+            ) { ev ->
+                SpeechSession(config, SpeechHotwords.from(page.repo.index), ev, endpointing = UtteranceEndpointer.Tuning(mode = VoicePrefs.endMode))
+            }
+            scope.launch {
+                events.emit(AgentEvent.Phase(AgentPhase.UNDERSTANDING))
+                voice.run(skill.body)
+            }
+        }
+    }
+
+    /** 供独立「技能实验室」跨窗挂起试跑当前笔记并返回真实 Tool Trace。 */
+    suspend fun runSkill(context: Context, skill: SpatialSkill, trace: SkillTraceCollector): SkillTraceReport {
+        val targetTitle = VaultPaths.title(editor.doc.path).ifEmpty { "当前笔记" }
+        AiServices.init(context)
+        VoicePrefs.init(context)
+        SoundPrefs.init(context)
+        val config = AiServices.config
+        if (!config.isConfigured(AiService.LLM)) {
+            return trace.buildReport(skill, targetTitle, "尚未配置大模型", succeeded = false)
+        }
+        val voice = start(
+            model = OpenAiChatModel(config),
+            pinnedSelection = pinnedSelection,
+            allowedTools = skill.sanitizedTools().toSet(),
+            trace = trace,
+            isSkillRun = true,
+        ) { ev ->
+            SpeechSession(config, SpeechHotwords.from(page.repo.index), ev, endpointing = UtteranceEndpointer.Tuning(mode = VoicePrefs.endMode))
+        }
+        events.emit(AgentEvent.Phase(AgentPhase.UNDERSTANDING))
+        val outcome = voice.runAndReturn(skill.body)
+        val summary = when (outcome) {
+            is AgentOutcome.Completed -> "试跑完成（${trace.usedToolsSnapshot().size} 步工具调用）"
+            AgentOutcome.NotFound -> "未产生改动或被白名单拦截"
+            AgentOutcome.Stopped -> "试跑已停止"
+            AgentOutcome.DidNotHear -> "未执行有效指令"
+            AgentOutcome.StepLimit -> "达到步数上限"
+            is AgentOutcome.Failed -> "试跑出错"
+        }
+        return trace.buildReport(skill, targetTitle, summary, succeeded = outcome is AgentOutcome.Completed)
     }
 
     fun openPhotoIntent(paths: List<String>) {
@@ -445,6 +517,9 @@ internal class NoteAiController(
         lightboxImage: String? = null,
         fromLightbox: Boolean = false,
         onBeforeHostUi: () -> Unit = {},
+        allowedTools: Set<String>? = null,
+        trace: SkillTraceCollector? = null,
+        isSkillRun: Boolean = false,
         speech: (AgentEventHub) -> SpeechSession,
     ): VoiceAgentRunner {
         stop()
@@ -487,6 +562,7 @@ internal class NoteAiController(
                     } else {
                         val preRead = preReadSupplier?.invoke().orEmpty()
                         if (!active()) return AgentOutcome.Stopped
+                        val effectiveTrace = trace ?: SkillTraceCollector(SpatialSkillSandbox.legalToolsFor(SkillScene.NOTE).toSet())
                         val (answer, memory) = chat.run(
                             utterance,
                             captured,
@@ -497,6 +573,8 @@ internal class NoteAiController(
                             recentImages = recentImages,
                             preReadImages = preRead,
                             lightboxImage = lightboxImage,
+                            allowedTools = allowedTools,
+                            trace = effectiveTrace,
                         )
                         currentCoroutineContext().ensureActive()
                         if (!active()) return AgentOutcome.Stopped
@@ -676,6 +754,28 @@ internal class NoteAiController(
                                 }
                             }
                         }
+                        if (!isSkillRun && outcome is AgentOutcome.Completed && answer !is NoteAiResult.Notice) {
+                            val used = effectiveTrace.usedToolsSnapshot().ifEmpty {
+                                when (answer) {
+                                    is NoteAiResult.Edit -> listOf("read_notes", "edit")
+                                    is NoteAiResult.Tags -> listOf("tags")
+                                    is NoteAiResult.CreateNote -> listOf("read_notes", "create_note")
+                                    is NoteAiResult.Rename -> listOf("rename")
+                                    is NoteAiResult.Search -> listOf("search_notes")
+                                    else -> listOf("read_notes")
+                                }
+                            }
+                            val snip = when (answer) {
+                                is NoteAiResult.Answer -> answer.conclusion
+                                is NoteAiResult.Edit -> answer.summary
+                                is NoteAiResult.Tags -> answer.summary
+                                is NoteAiResult.CreateNote -> answer.summary
+                                is NoteAiResult.Rename -> answer.summary
+                                is NoteAiResult.Search -> "找到 ${answer.candidates.size} 篇候选"
+                                else -> ""
+                            }
+                            lastSuccessfulRun = NoteSuccessfulRun(utterance, used, snip)
+                        }
                         outcome
                     }
                 } catch (error: AgentError) {
@@ -818,6 +918,14 @@ internal class NoteAiController(
             return
         }
         handleWrite(journal.undo(editor.doc.text, ::write), "已撤销本次修改", allowUndoAction = false)
+    }
+
+    /** 供技能工坊第 4 步底栏「撤销刚才改动」一键调用。 */
+    fun undoLastTrial(): Boolean = when {
+        draft != null -> { discard(); true }
+        pendingNewNote != null -> { discardNewNote(); true }
+        canUndo -> { undo(); true }
+        else -> false
     }
 
     fun undoRename(expected: RenameUndoRecord? = null, fromVoice: Boolean = false) {

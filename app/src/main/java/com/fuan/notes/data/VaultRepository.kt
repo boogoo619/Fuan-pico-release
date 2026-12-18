@@ -1,5 +1,7 @@
 package com.fuan.notes.data
 
+import com.fuan.notes.core.ai.SkillScene
+import com.fuan.notes.core.ai.SpatialSkill
 import com.fuan.notes.core.settings.AppSettings
 import com.fuan.notes.core.settings.WindowSession
 import com.fuan.notes.core.canvas.CanvasDoc
@@ -70,6 +72,10 @@ class VaultRepository(val files: VaultFiles, val name: String) {
     var savedSession: WindowSession? = null
         private set
 
+    /** 仓库自定义声明式 AI 技能（`.fuan/skills/` 目录下 `.md` 文件）。 */
+    var skills by mutableStateOf<List<SpatialSkill>>(emptyList())
+        private set
+
     /** 全新安装首次初始化示例仓库时需自动打开的欢迎笔记路径（消费一次即清除）。 */
     @Volatile
     private var pendingFirstLaunchPath: String? = null
@@ -116,10 +122,12 @@ class VaultRepository(val files: VaultFiles, val name: String) {
         val firstLaunch = withContext(Dispatchers.IO) {
             if (files.exists(SampleVault.WELCOME_PENDING)) SampleVault.WELCOME_NOTE else null
         }
+        val loadedSkills = withContext(Dispatchers.IO) { SkillStore.loadAll(files) }
         pendingFirstLaunchPath = firstLaunch
         savedSession = session
         latestSession = session
         persistedSession = session
+        skills = loadedSkills
         index = built
         loaded = true
     }
@@ -190,6 +198,52 @@ class VaultRepository(val files: VaultFiles, val name: String) {
                         .onFailure { Log.e("Fuan", "设置保存失败", it) }
                 }
             }
+        }
+    }
+
+    // —— 声明式 AI 技能（.fuan/skills/*.md） ——
+
+    fun allSkillsFor(scene: SkillScene): List<SpatialSkill> =
+        SkillStore.forScene(skills, settings.disabledBuiltInSkills, scene)
+
+    suspend fun saveSkill(skill: SpatialSkill): SpatialSkill {
+        val saved = writeLock.withLock {
+            withContext(Dispatchers.IO) { SkillStore.save(files, skill) }
+        }
+        skills = withContext(Dispatchers.IO) { SkillStore.loadAll(files) }
+        return saved
+    }
+
+    suspend fun importSkill(skill: SpatialSkill, overwrite: Boolean): SpatialSkill {
+        val saved = writeLock.withLock {
+            withContext(Dispatchers.IO) { SkillStore.importSkill(files, skill, overwrite) }
+        }
+        skills = withContext(Dispatchers.IO) { SkillStore.loadAll(files) }
+        return saved
+    }
+
+    suspend fun deleteSkill(id: String): Boolean {
+        val removed = writeLock.withLock {
+            withContext(Dispatchers.IO) { SkillStore.delete(files, id) }
+        }
+        skills = withContext(Dispatchers.IO) { SkillStore.loadAll(files) }
+        return removed
+    }
+
+    suspend fun setSkillEnabled(id: String, enabled: Boolean) {
+        val existing = skills.firstOrNull { it.id == id } ?: return
+        saveSkill(existing.copy(enabled = enabled))
+    }
+
+    suspend fun setSkillPinned(id: String, pinned: Boolean) {
+        val existing = skills.firstOrNull { it.id == id } ?: return
+        saveSkill(existing.copy(pinned = pinned))
+    }
+
+    fun setBuiltInSkillEnabled(id: String, enabled: Boolean) {
+        updateSettings { cur ->
+            val next = if (enabled) cur.disabledBuiltInSkills - id else cur.disabledBuiltInSkills + id
+            cur.copy(disabledBuiltInSkills = next)
         }
     }
 
@@ -637,6 +691,10 @@ class VaultRepository(val files: VaultFiles, val name: String) {
      * 否则撤销会把远端的修改悄悄改回去）；文件被删时按删除处理并通知窗口。
      */
     suspend fun syncChanged(path: String) {
+        if (path.startsWith(".fuan/skills/")) {
+            skills = withContext(Dispatchers.IO) { SkillStore.loadAll(files) }
+            return
+        }
         StereoDisplayCache.invalidatePath(files.file(path).absolutePath)
         val exists = withContext(Dispatchers.IO) {
             val target = files.file(path)

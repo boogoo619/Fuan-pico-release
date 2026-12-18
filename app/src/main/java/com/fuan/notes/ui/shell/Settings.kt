@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import com.fuan.notes.app.Fuan
+import com.fuan.notes.core.ai.SpatialSkill
 import com.fuan.notes.core.settings.NewWindowSide
 import com.fuan.notes.core.settings.StartupMode
 import com.fuan.notes.core.sync.OssConfig
@@ -71,6 +72,14 @@ import com.fuan.notes.data.WindowPlacementPrefs
 import com.fuan.notes.ui.common.DialogButtonRow
 import com.fuan.notes.ui.common.FuanIcons
 import com.fuan.notes.ui.common.onSecondaryClick
+import com.fuan.notes.ui.note.WindowChromePalette
+import com.fuan.notes.ui.skills.DeleteSkillDialog
+import com.fuan.notes.ui.skills.SettingsSkillsFooter
+import com.fuan.notes.ui.skills.SettingsSkillsTabContent
+import com.fuan.notes.ui.skills.SkillExportSheet
+import com.fuan.notes.ui.skills.SkillFilter
+import com.fuan.notes.ui.skills.SkillImportSheet
+import com.fuan.notes.ui.skills.openPlaygroundFromOutside
 import com.fuan.notes.ui.theme.FuanColors
 import com.pico.spatial.ui.design.Button
 import com.pico.spatial.ui.design.ButtonDefaults
@@ -134,8 +143,15 @@ fun SettingsSheet(
     var showCreateVault by remember { mutableStateOf(false) }
     var deleteTarget by remember { mutableStateOf<VaultEntry?>(null) }
     var vaultMessage by remember { mutableStateOf<String?>(null) }
+    var skillFilter by remember { mutableStateOf(SkillFilter.ALL) }
+    var skillFeedback by remember { mutableStateOf<String?>(null) }
+    var exportSkillTarget by remember { mutableStateOf<SpatialSkill?>(null) }
+    var showImportSkillSheet by remember { mutableStateOf(false) }
+    var deleteSkillTarget by remember { mutableStateOf<SpatialSkill?>(null) }
 
     val aiController = rememberAiSettingsController()
+    val navigator = com.pico.spatial.ui.platform.containers.LocalSpatialNavigator.current
+    val repo = Fuan.repository
 
     val scope = rememberCoroutineScope()
     val currentVaultId = Fuan.vaults?.currentId
@@ -238,6 +254,21 @@ fun SettingsSheet(
                                 }
                             },
                             aiController = aiController,
+                            repo = repo,
+                            skillFilter = skillFilter,
+                            onSkillFilterChange = { skillFilter = it },
+                            skillFeedback = skillFeedback,
+                            onExportSkill = { exportSkillTarget = it },
+                            onOpenPlaygroundForSkill = { sk, copyMode ->
+                                openPlaygroundFromOutside(navigator, sk, copyMode)
+                                onDismiss()
+                            },
+                            onRequestDeleteSkill = { deleteSkillTarget = it },
+                            onImportSkill = { showImportSkillSheet = true },
+                            onOpenPlayground = {
+                                openPlaygroundFromOutside(navigator, skill = null, copyMode = false)
+                                onDismiss()
+                            },
                         )
                     }
                 }
@@ -338,9 +369,63 @@ fun SettingsSheet(
                             }
                         },
                         aiController = aiController,
+                        repo = repo,
+                        skillFilter = skillFilter,
+                        onSkillFilterChange = { skillFilter = it },
+                        skillFeedback = skillFeedback,
+                        onExportSkill = { exportSkillTarget = it },
+                        onOpenPlaygroundForSkill = { sk, copyMode ->
+                            openPlaygroundFromOutside(navigator, sk, copyMode)
+                            onDismiss()
+                        },
+                        onRequestDeleteSkill = { deleteSkillTarget = it },
+                        onImportSkill = { showImportSkillSheet = true },
+                        onOpenPlayground = {
+                            openPlaygroundFromOutside(navigator, skill = null, copyMode = false)
+                            onDismiss()
+                        },
                     )
                 }
             }
+        }
+    }
+
+    val skillSheetPalette = WindowChromePalette.of(state.display.theme)
+    exportSkillTarget?.let { target ->
+        if (repo != null) {
+            SkillExportSheet(
+                skill = target,
+                repo = repo,
+                palette = skillSheetPalette,
+                onDismiss = { exportSkillTarget = null },
+                onToast = { skillFeedback = it },
+            )
+        }
+    }
+    if (showImportSkillSheet && repo != null) {
+        SkillImportSheet(
+            repo = repo,
+            palette = skillSheetPalette,
+            onImported = { imported ->
+                showImportSkillSheet = false
+                skillFeedback = "已安全导入技能「${imported.name}」"
+            },
+            onDismiss = { showImportSkillSheet = false },
+        )
+    }
+    deleteSkillTarget?.let { target ->
+        if (repo != null) {
+            DeleteSkillDialog(
+                skill = target,
+                onDismiss = { deleteSkillTarget = null },
+                onConfirm = {
+                    scope.launch {
+                        repo.deleteSkill(target.id)
+                        skillFeedback = "已删除技能「${target.name}」"
+                        deleteSkillTarget = null
+                    }
+                },
+            )
         }
     }
 
@@ -397,6 +482,7 @@ private fun SettingsSidebar(
                     SettingsTab.VAULTS -> PicoIcons.Outlined.Folder2
                     SettingsTab.SYNC -> PicoIcons.Outlined.Cloud
                     SettingsTab.AI -> FuanIcons.Sparkles
+                    SettingsTab.SKILLS -> FuanIcons.SidebarRight
                 }
                 SideNavigationItem(
                     selected = selectedTab == tab,
@@ -480,6 +566,15 @@ private fun ColumnScope.SettingsRightBodyAndFooter(
     onSaveSync: () -> Unit,
     onDisconnectSync: () -> Unit,
     aiController: AiSettingsController,
+    repo: com.fuan.notes.data.VaultRepository?,
+    skillFilter: SkillFilter,
+    onSkillFilterChange: (SkillFilter) -> Unit,
+    skillFeedback: String?,
+    onExportSkill: (SpatialSkill) -> Unit,
+    onOpenPlaygroundForSkill: (SpatialSkill, Boolean) -> Unit,
+    onRequestDeleteSkill: (SpatialSkill) -> Unit,
+    onImportSkill: () -> Unit,
+    onOpenPlayground: () -> Unit,
 ) {
     Box(Modifier.weight(1f).fillMaxWidth()) {
         key(selectedTab) {
@@ -509,6 +604,17 @@ private fun ColumnScope.SettingsRightBodyAndFooter(
                         controller = aiController,
                         useTwoColumnFields = useTwoColumnFields,
                     )
+                    SettingsTab.SKILLS -> if (repo != null) {
+                        SettingsSkillsTabContent(
+                            repo = repo,
+                            filter = skillFilter,
+                            onFilterChange = onSkillFilterChange,
+                            feedback = skillFeedback,
+                            onExportSkill = onExportSkill,
+                            onOpenPlaygroundForSkill = onOpenPlaygroundForSkill,
+                            onRequestDelete = onRequestDeleteSkill,
+                        )
+                    }
                 }
             }
             ScrollIndicator(state = scroll, orientation = Orientation.Vertical)
@@ -530,6 +636,10 @@ private fun ColumnScope.SettingsRightBodyAndFooter(
         SettingsTab.AI -> AiServicesFooter(
             controller = aiController,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp),
+        )
+        SettingsTab.SKILLS -> SettingsSkillsFooter(
+            onImport = onImportSkill,
+            onOpenPlayground = onOpenPlayground,
         )
     }
 }

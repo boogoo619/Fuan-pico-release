@@ -65,6 +65,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.fuan.notes.core.ai.BuiltInSkills
+import com.fuan.notes.core.ai.SkillScene
+import com.fuan.notes.core.ai.SpatialSkill
 import com.fuan.notes.core.markdown.InlineKind
 import com.fuan.notes.core.markdown.InlineText
 import com.fuan.notes.core.markdown.MarkdownRender
@@ -740,20 +743,29 @@ private fun ArrangeSegments(current: StarFieldArrangement, onArrange: (StarField
 }
 
 @Composable
-private fun QuickPrompt(label: String, ai: Boolean = false, onClick: () -> Unit) {
-    val bg = if (ai) StarChrome.accentLink.copy(alpha = 0.14f) else WindowChromePalette.BlackPopup
-    val border = if (ai) StarChrome.accentLink.copy(alpha = 0.34f) else StarGlassLine
+private fun QuickPrompt(label: String, ai: Boolean = false, customSkill: Boolean = false, onClick: () -> Unit) {
+    val bg = when {
+        customSkill -> com.fuan.notes.ui.theme.FuanColors.AiTintDark
+        ai -> StarChrome.accentLink.copy(alpha = 0.14f)
+        else -> WindowChromePalette.BlackPopup
+    }
+    val border = when {
+        customSkill -> com.fuan.notes.ui.theme.FuanColors.AiBorderDark
+        ai -> StarChrome.accentLink.copy(alpha = 0.34f)
+        else -> StarGlassLine
+    }
+    val tint = if (customSkill) com.fuan.notes.ui.theme.FuanColors.AiAccentDark else StarChrome.accentLink
     Button(
         onClick = onClick,
         size = ButtonDefaults.Small,
         colors = ButtonDefaults.buttonColors(containerColor = bg, contentColor = StarInk),
         modifier = Modifier.border(1.dp, border, CircleShape).semantics { contentDescription = label },
     ) {
-        if (ai) {
-            Icon(StarIcons.Sparkle, null, Modifier.size(14.dp), tint = StarChrome.accentLink)
+        if (ai || customSkill) {
+            Icon(StarIcons.Sparkle, null, Modifier.size(14.dp), tint = tint)
             Spacer(Modifier.width(6.dp))
         }
-        Text(label, maxLines = 1)
+        Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -768,6 +780,31 @@ private fun QuickPromptSection(controller: StarFieldController, onCollapseMenu: 
     }
     if (ai != null && ai.isAvailable) {
         val context = LocalContext.current
+        val allStarSkills = remember(controller.repo.skills, controller.repo.settings.disabledBuiltInSkills) {
+            controller.repo.allSkillsFor(SkillScene.STAR_MAP)
+        }
+        val customPinned = allStarSkills.filter { !it.builtIn && it.enabled && it.pinned }
+        val builtInEnabled = allStarSkills.filter { it.builtIn && it.enabled }
+        // 最多展示 4 项星图 AI 技能（自建置顶优先，余位由内置样板补足，保持底部两排秩序）
+        val aiSlots: List<SpatialSkill> = (customPinned + builtInEnabled).take(4)
+
+        fun runStarSlot(skill: SpatialSkill) {
+            CloudAiConsent.runWithConsent(context) {
+                onCollapseMenu()
+                if (!skill.builtIn) {
+                    ai.launchSkill(skill)
+                } else {
+                    when (skill.id) {
+                        BuiltInSkills.STAR_RECENT_FOCUS -> ai.summarizeRecentFocus()
+                        BuiltInSkills.STAR_TODOS_PLANS -> ai.findTodosAndPlans()
+                        BuiltInSkills.STAR_HIDDEN_LINKS -> ai.discoverHiddenLinks(controller.scene.selectedPath)
+                        BuiltInSkills.STAR_CROSS_DOMAIN -> ai.sparkCrossDomainIdea()
+                        else -> ai.launchSkill(skill)
+                    }
+                }
+            }
+        }
+
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -775,30 +812,15 @@ private fun QuickPromptSection(controller: StarFieldController, onCollapseMenu: 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 QuickPrompt("随机回顾一篇") { controller.review(StarReview.RANDOM) }
                 QuickPrompt("看看最近修改") { controller.review(StarReview.RECENT) }
-                QuickPrompt("总结近期关注", ai = true) {
-                    CloudAiConsent.runWithConsent(context) {
-                        onCollapseMenu()
-                        ai.summarizeRecentFocus()
-                    }
+                aiSlots.getOrNull(0)?.let { slot ->
+                    QuickPrompt(slot.name, ai = true, customSkill = !slot.builtIn) { runStarSlot(slot) }
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                QuickPrompt("找待办与计划", ai = true) {
-                    CloudAiConsent.runWithConsent(context) {
-                        onCollapseMenu()
-                        ai.findTodosAndPlans()
-                    }
-                }
-                QuickPrompt("发现隐藏联系", ai = true) {
-                    CloudAiConsent.runWithConsent(context) {
-                        onCollapseMenu()
-                        ai.discoverHiddenLinks(controller.scene.selectedPath)
-                    }
-                }
-                QuickPrompt("跨界灵感碰撞", ai = true) {
-                    CloudAiConsent.runWithConsent(context) {
-                        onCollapseMenu()
-                        ai.sparkCrossDomainIdea()
+            val secondRow = aiSlots.drop(1)
+            if (secondRow.isNotEmpty()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    secondRow.forEach { slot ->
+                        QuickPrompt(slot.name, ai = true, customSkill = !slot.builtIn) { runStarSlot(slot) }
                     }
                 }
             }
@@ -936,6 +958,8 @@ fun StarReflectionView(
     scrollState: ScrollState = rememberScrollState(),
     onContinueVoice: () -> Unit,
     onDismiss: () -> Unit,
+    onSaveAsSkill: (() -> Unit)? = null,
+    saveStatusText: String? = null,
     modifier: Modifier = Modifier,
 ) {
     LaunchedEffect(text) { scrollState.scrollTo(0) }
@@ -992,6 +1016,26 @@ fun StarReflectionView(
             horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (!saveStatusText.isNullOrBlank()) {
+                Text(
+                    saveStatusText,
+                    fontSize = 12.sp,
+                    color = com.fuan.notes.ui.theme.FuanColors.SuccessDark,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            } else if (onSaveAsSkill != null) {
+                Button(
+                    onClick = onSaveAsSkill,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = com.fuan.notes.ui.theme.FuanColors.AiTintDark,
+                        contentColor = com.fuan.notes.ui.theme.FuanColors.AiAccentDark,
+                    ),
+                    modifier = Modifier.semantics { contentDescription = "存为技能" },
+                ) { Text("✨ 存为技能", fontSize = 12.sp) }
+                Spacer(Modifier.weight(1f))
+            }
             Button(
                 onClick = onContinueVoice,
                 colors = ButtonDefaults.buttonColors(

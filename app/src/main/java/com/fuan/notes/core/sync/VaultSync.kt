@@ -78,8 +78,24 @@ class VaultSync(
 
     private class Baseline(val hash: String, val tag: String)
 
+    private fun isSkillSyncPath(path: String): Boolean {
+        if (!path.startsWith(SKILLS_PREFIX) || '\u0000' in path) return false
+        val leaf = path.removePrefix(SKILLS_PREFIX)
+        return leaf.isNotEmpty() &&
+            '/' !in leaf &&
+            !leaf.startsWith(".") &&
+            !leaf.startsWith("_") &&
+            leaf.endsWith(".md", ignoreCase = true)
+    }
+
+    private fun shouldDescend(dirPath: String): Boolean =
+        dirPath == ".fuan" ||
+            dirPath == ".fuan/skills" ||
+            dirPath.split('/').all { it.isNotEmpty() && !it.startsWith(".") && !it.startsWith("_") && '\u0000' !in it }
+
     private fun included(path: String): Boolean =
-        path.split('/').all { it.isNotEmpty() && !it.startsWith(".") && !it.startsWith("_") && '\u0000' !in it }
+        isSkillSyncPath(path) ||
+            path.split('/').all { it.isNotEmpty() && !it.startsWith(".") && !it.startsWith("_") && '\u0000' !in it }
 
     /** 读不了的目录直接报错：把扫描不全当成「本地删了」会把删除传播到远端。 */
     private fun inventory(): List<String> {
@@ -88,11 +104,15 @@ class VaultSync(
             val children = dir.listFiles() ?: throw SyncException("无法读取仓库目录：${prefix.ifEmpty { "/" }}")
             for (child in children) {
                 val path = prefix + child.name
-                if (!included(path)) continue
-                if (Files.isSymbolicLink(child.toPath())) throw SyncException("仓库包含符号链接：$path")
+                if (Files.isSymbolicLink(child.toPath())) {
+                    if (child.isDirectory && shouldDescend(path) || child.isFile && included(path)) {
+                        throw SyncException("仓库包含符号链接：$path")
+                    }
+                    continue
+                }
                 when {
-                    child.isDirectory -> walk(child, "$path/")
-                    child.isFile -> paths += path
+                    child.isDirectory -> if (shouldDescend(path)) walk(child, "$path/")
+                    child.isFile -> if (included(path)) paths += path
                 }
             }
         }
@@ -256,6 +276,7 @@ class VaultSync(
 
     companion object {
         const val LIMIT = 100_000_000L
+        const val SKILLS_PREFIX = ".fuan/skills/"
 
         /** 同步记录按远端位置分文件，放在仓库的 `.fuan/` 下（不参与同步，随仓库走）。 */
         fun baselinePath(config: OssConfig): String = ".fuan/oss-baselines/${config.remoteId}.json"

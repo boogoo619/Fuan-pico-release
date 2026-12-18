@@ -101,15 +101,29 @@ data class AppSettings(
     val pageWidth: NotePageWidth = NotePageWidth.STANDARD,
     val canvasTheme: CanvasTheme = CanvasTheme.GLASS,
     val canvasDotGrid: Boolean = true,
+    /** 被用户在设置中关闭的内置技能 id 集合。 */
+    val disabledBuiltInSkills: Set<String> = emptySet(),
 ) {
 
     val typography: EditorTypography get() = EditorTypography(bodyFontSize)
 
     fun withBodyFontSize(size: Int) = copy(bodyFontSize = EditorTypography.clamp(size))
 
-    fun encode(): String =
-        "{\"version\":1,\"bodyFontSize\":$bodyFontSize,\"theme\":\"${theme.raw}\",\"sourceMode\":$sourceMode," +
-            "\"pageWidth\":\"${pageWidth.raw}\",\"canvasTheme\":\"${canvasTheme.raw}\",\"canvasDotGrid\":$canvasDotGrid}\n"
+    fun encode(): String {
+        val base = LinkedHashMap<String, Any?>(8).apply {
+            put("version", 1)
+            put("bodyFontSize", bodyFontSize)
+            put("theme", theme.raw)
+            put("sourceMode", sourceMode)
+            put("pageWidth", pageWidth.raw)
+            put("canvasTheme", canvasTheme.raw)
+            put("canvasDotGrid", canvasDotGrid)
+            if (disabledBuiltInSkills.isNotEmpty()) {
+                put("disabledBuiltInSkills", disabledBuiltInSkills.sorted())
+            }
+        }
+        return Json.write(base) + "\n"
+    }
 
     companion object {
         const val FILE = ".fuan/settings.json"
@@ -117,6 +131,12 @@ data class AppSettings(
         fun decode(text: String?): AppSettings {
             val obj = text?.let { runCatching { Json.parse(it) }.getOrNull() } as? Map<*, *> ?: return AppSettings()
             val size = (obj["bodyFontSize"] as? Number)?.toInt()?.let(EditorTypography::clamp) ?: EditorTypography.DEFAULT
+            val disabled = (obj["disabledBuiltInSkills"] as? List<*>)
+                ?.filterIsInstance<String>()
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?.toSet()
+                ?: emptySet()
             return AppSettings(
                 bodyFontSize = size,
                 theme = NoteTheme.of(obj["theme"] as? String),
@@ -124,6 +144,7 @@ data class AppSettings(
                 pageWidth = NotePageWidth.of(obj["pageWidth"] as? String),
                 canvasTheme = CanvasTheme.of(obj["canvasTheme"] as? String),
                 canvasDotGrid = obj["canvasDotGrid"] as? Boolean ?: true,
+                disabledBuiltInSkills = disabled,
             )
         }
     }

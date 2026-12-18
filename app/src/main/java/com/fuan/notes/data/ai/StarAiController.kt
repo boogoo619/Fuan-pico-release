@@ -8,12 +8,19 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.fuan.notes.core.ai.AgentEvent
 import com.fuan.notes.core.ai.AgentEventHub
+import com.fuan.notes.core.ai.AgentOutcome
 import com.fuan.notes.core.ai.AgentPhase
 import com.fuan.notes.core.ai.CanvasUndoJournal
 import com.fuan.notes.core.ai.CanvasWrite
 import com.fuan.notes.core.ai.JevJudge
 import com.fuan.notes.core.ai.NoteDraft
 import com.fuan.notes.core.ai.OpenAiChatModel
+import com.fuan.notes.core.ai.SkillAuthorModel
+import com.fuan.notes.core.ai.SkillScene
+import com.fuan.notes.core.ai.SkillTraceCollector
+import com.fuan.notes.core.ai.SkillTraceReport
+import com.fuan.notes.core.ai.SpatialSkill
+import com.fuan.notes.core.ai.SpatialSkillSandbox
 import com.fuan.notes.core.ai.SpeechHotwords
 import com.fuan.notes.core.ai.SpeechSession
 import com.fuan.notes.core.ai.StarAgent
@@ -79,6 +86,15 @@ class StarAiController(
     var canUndoTags by mutableStateOf(false)
         private set
 
+    data class StarSuccessfulRun(val utterance: String, val usedTools: List<String>, val summary: String)
+
+    var lastSuccessfulRun by mutableStateOf<StarSuccessfulRun?>(null)
+        private set
+    private var activeRunUtterance: String? = null
+    private var activeRunIsSkill: Boolean = false
+    private val activeRunTools = ArrayList<String>()
+    private var activeReflectionSummary: String? = null
+
     /** 三项 AI 服务都配齐（读 [AiServices]，Compose 会跟着刷新）。 */
     val isAvailable: Boolean get() = AiServices.isReady
 
@@ -111,7 +127,31 @@ class StarAiController(
                         isListening = !e.phase.isTerminal && runner.state == VoiceAgentRunner.State.LISTENING
                     }
                     is AgentEvent.AudioLevel -> audioLevel = e.level
-                    is AgentEvent.RequestStarted -> canUndoTags = false
+                    is AgentEvent.RequestStarted -> {
+                        canUndoTags = false
+                        activeRunTools.clear()
+                        activeReflectionSummary = null
+                    }
+                    is AgentEvent.ToolStarted -> {
+                        activeRunTools += e.tool.raw
+                    }
+                    is AgentEvent.Reflection -> {
+                        activeReflectionSummary = e.text
+                    }
+                    is AgentEvent.Finished -> {
+                        val u = activeRunUtterance ?: if (!activeRunIsSkill && activeRunTools.isNotEmpty()) {
+                            "星图探索（${activeRunTools.distinct().joinToString("、")}）"
+                        } else null
+                        if (!activeRunIsSkill && u != null && e.outcome is AgentOutcome.Completed && activeRunTools.isNotEmpty()) {
+                            lastSuccessfulRun = StarSuccessfulRun(
+                                utterance = u,
+                                usedTools = activeRunTools.distinct(),
+                                summary = activeReflectionSummary ?: "星图探索完成（${activeRunTools.distinct().size} 项工具）",
+                            )
+                        }
+                        activeRunUtterance = null
+                        activeRunIsSkill = false
+                    }
                     else -> Unit
                 }
             }
@@ -188,7 +228,86 @@ class StarAiController(
     /** 与语音共用同一个星图会话。 */
     fun run(text: String, excludeOnboarding: Boolean = false) {
         stopScript()
+        activeRunUtterance = text
+        activeRunIsSkill = false
         scope.launch { runner.run(text, excludeOnboarding) }
+    }
+
+    /** 在星图控制台直接点选已保存的星图技能。 */
+    fun launchSkill(skill: SpatialSkill) {
+        if (!isAvailable || isBusy) return
+        stopScript()
+        activeRunUtterance = skill.body
+        activeRunIsSkill = true
+        val allowed = SpatialSkillSandbox.agentToolsFor(SkillScene.STAR_MAP, skill.sanitizedTools())
+        runner.stop()
+        scope.launch {
+            events.emit(AgentEvent.Busy(true))
+            try {
+                events.emit(AgentEvent.Phase(AgentPhase.UNDERSTANDING))
+                agent.runWithSkill(skill.body, allowedTools = allowed, trace = null, excludeOnboarding = true)
+            } finally {
+                events.emit(AgentEvent.Busy(false))
+            }
+        }
+    }
+
+    /** 从实验室「去星图试跑」发起接力试跑，执行完回传 Trace。 */
+    suspend fun runSkillSuspend(skill: SpatialSkill, trace: SkillTraceCollector): SkillTraceReport {
+        stopScript()
+        activeRunUtterance = skill.body
+        activeRunIsSkill = true
+        val allowed = SpatialSkillSandbox.agentToolsFor(SkillScene.STAR_MAP, skill.sanitizedTools())
+        runner.stop()
+        events.emit(AgentEvent.Busy(true))
+        val outcome = try {
+            events.emit(AgentEvent.Phase(AgentPhase.UNDERSTANDING))
+            agent.runWithSkill(skill.body, allowedTools = allowed, trace = trace, excludeOnboarding = true)
+        } finally {
+            events.emit(AgentEvent.Busy(false))
+        }
+        val summary = when (outcome) {
+            is AgentOutcome.Completed -> "星图试跑完成（${trace.usedToolsSnapshot().size} 步工具调用）"
+            AgentOutcome.NotFound -> "未找到相关笔记"
+            AgentOutcome.Stopped -> "试跑已停止"
+            AgentOutcome.DidNotHear -> "未执行有效指令"
+            AgentOutcome.StepLimit -> "达到步数上限"
+            is AgentOutcome.Failed -> "试跑出错"
+        }
+        return trace.buildReport(skill, "全空间星图", summary, succeeded = outcome is AgentOutcome.Completed)
+    }
+
+    /** 在星图内将刚跑顺的一轮对话后台提炼为星图技能并落盘，不打断沉浸体验。 */
+    fun captureLastRunAsSkill(onDone: (Boolean, String) -> Unit) {
+        val last = lastSuccessfulRun ?: run {
+            onDone(false, "暂无可保存的 AI 操作记录")
+            return
+        }
+        AiServices.init(context)
+        val cfg = AiServices.config
+        if (!cfg.isConfigured(com.fuan.notes.core.ai.AiService.LLM)) {
+            onDone(false, "请先在设置中配置大模型")
+            return
+        }
+        scope.launch {
+            runCatching {
+                val out = withContext(Dispatchers.IO) {
+                    SkillAuthorModel(OpenAiChatModel(cfg)).captureFromInteraction(
+                        scene = SkillScene.STAR_MAP,
+                        utterance = last.utterance,
+                        usedTools = last.usedTools,
+                        outcomeSnippet = last.summary,
+                        index = repo.index,
+                    )
+                }
+                repo.saveSkill(out.skill)
+            }.onSuccess { saved ->
+                onDone(true, "已存为星图技能「${saved.name}」")
+            }.onFailure { e ->
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                onDone(false, e.message ?: "保存技能失败")
+            }
+        }
     }
 
     /** 停止 AI / 剧本（已完成的动画保留，未确认的预览卡由星图收起）。 */
@@ -196,6 +315,7 @@ class StarAiController(
         isListening = false
         stopScript()
         runner.stop()
+        agent.stop()
     }
 
     /** 剧本模式（开发版）：按写好的步骤跑，不联网、不需要 AI 服务。 */

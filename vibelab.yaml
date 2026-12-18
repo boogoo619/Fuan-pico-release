@@ -10,7 +10,7 @@ app:
   slogan: "兼容主流 Markdown 知识库，为混合现实打造的空间笔记"
   # Required, max 1000 characters
   description: |-
-    【PICO开发者大赛参赛作品】
+    【PICO Space Program 参赛作品】
 
     浮案（FUAN）是一款原生面向混合现实打造的空间笔记与知识管理工具，完整兼容主流 Markdown（`.md`）与无限画布（`.canvas`）文件格式，可直接承接并双向同步你现有的本地知识库。
 
@@ -19,8 +19,9 @@ app:
     - 无限画布与桌面 3D 沙盘：完整读写标准 `.canvas` 无限画布，并可一键平铺至真实桌面升维为 3D 沙盘；与 2D 实时同步，支持立卡展示、自由绘制，并支持接入个人 Tripo API 自定义生成 3D 模型。
     - 全空间三维知识星图：自动解析笔记双链脉络，步入深空星图沉浸漫游，随时展开悬浮卡片探索关联。
     - 空间双目拍照与语音 AI：支持在头显内直拍立体空间照片并沉浸回看，内置语音 AI 助手随时对话提问、总结改写正文、AI 读图整理照片与探索星图。
+    - AI 技能实验室：用自然语言创建专属 AI 技能，以纯文本 Markdown 单文件随库同步，支持隐私脱敏与自由分享。
 
-    适用场景：文献与长文沉浸研读、旅行/项目方案桌面沙盘推演、个人知识体系梳理与灵感记录。
+    适用场景：文献与长文沉浸研读、旅行/项目方案桌面沙盘推演、个人知识体系梳理、自定义专属 AI 工作流与灵感记录。
   # Required, select exactly 1 preset content tag key (avoid vibelab_server_all_apps_type_other when a specific tag applies):
   #   - vibelab_server_vibe_app_tag_utility (实用工具)
   #   - vibelab_server_vibe_app_tag_productivity (办公效率)
@@ -47,20 +48,22 @@ app:
     - assets/detail-2.png
     - assets/detail-3.png
     - assets/detail-4.png
+    - assets/detail-5.png
   # Optional: 0-3 items; each item needs { file: "<.mp4, <= 500MB>", cover: "<JPG/PNG, 2560x1440, <= 5MB>" }
   videos: []
 
 version:
   # Required, max 50 characters (e.g. "1.0.0")
-  name: "V1.0.1"
+  name: "V1.1.0"
   # Required, max 1000 characters
   notes: |-
-    V1.0.1 问题修复与体验优化：
-    - 修复从浅色或深色外观切回毛玻璃时，底部外观等悬浮弹层偶发变黑的问题。
-    - 修复快速连续切换外观与标准/宽幅排版时，笔记文字颜色未同步、图片撕裂及折行排版错位问题。
-    - 稳定顶栏、侧栏、底栏与弹层的玻璃材质及渲染修饰链，消除切色时的 BufferQueue 重建与界面卡顿。
+    V1.1.0 正式参赛版本（新增 AI 技能实验室与稳定性修复）：
+    - 新增「AI 技能实验室」与独立 5 步技能工坊：支持用自然语言创建专属空间 AI 技能，涵盖触发场景、权限白名单、执行链路查看与实时试跑。
+    - 技能以纯文本 Markdown 单文件保存并随 S3/OSS/R2 知识库双向同步，支持一键隐私脱敏导出与跨用户导入分享。
+    - 修复浅色/深色外观切回毛玻璃时底部弹层偶发变黑，以及快速切换外观与标准/宽幅排版时的文字着色、图片撕裂与折行错位问题。
+    - 稳定共享空间多窗与弹层玻璃材质渲染链，完整保留无限画布、桌面 3D 沙盘、全空间 3D 知识星图与空间双目拍照能力。
   # Optional: contact email, max 155 bytes
-  contact_email: "boogoo619@163.com"
+  contact_email: "boogoo619@gmail.com"
 
 build:
   # Required: https://github.com/<owner>/<repo>

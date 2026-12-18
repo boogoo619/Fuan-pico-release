@@ -48,6 +48,8 @@ internal class NoteAiModel(
         recentImages: List<String> = emptyList(),
         preReadImages: Map<String, VisionResult> = emptyMap(),
         lightboxImage: String? = null,
+        allowedTools: Set<String>? = null,
+        trace: SkillTraceCollector? = null,
         onPhase: (AgentPhase) -> Unit = {},
     ): Pair<NoteAiResult, String> {
         onPhase(AgentPhase.UNDERSTANDING)
@@ -87,14 +89,28 @@ internal class NoteAiModel(
             }
         }
         messages += jobj("role" to "user", "content" to AiJson.write(requestPayload))
+        val allowedReadNames = SpatialSkillSandbox.noteReadToolsFor(allowedTools)
+        val allowedWriteKinds = SpatialSkillSandbox.noteWriteKindsFor(allowedTools)
+        val filteredTools = if (allowedTools == null) {
+            tools
+        } else {
+            tools.filter { it["function"]["name"].str in allowedReadNames }
+        }
         var latestSearch: NoteAiResult.Search? = null
         repeat(8) { step ->
             if (step > 0) onPhase(AgentPhase.UNDERSTANDING)
-            val turn = model.complete(messages, tools)
+            val turnStartMs = nowMillis()
+            val turn = model.complete(messages, filteredTools)
             if (turn.toolCalls.isEmpty()) {
                 val content = turn.content?.trim()?.takeIf { it.isNotEmpty() } ?: throw AgentError.BadResponse("笔记回复为空")
                 val raw = AiJson.parseOrNull(content.removePrefix("```json").removePrefix("```").removeSuffix("```").trim())
-                val result = when (raw["kind"].str) {
+                val kind = raw["kind"].str
+                if (kind in setOf("edit", "tags", "create_note", "rename") && kind !in allowedWriteKinds) {
+                    val msg = "技能白名单未授权「$kind」操作，已安全拦截"
+                    trace?.recordBlocked(kind!!, msg)
+                    return NoteAiResult.Notice(msg) to content
+                }
+                val result = when (kind) {
                     "search" -> latestSearch ?: NoteAiResult.Notice("请再说一次要查找的笔记")
                     "open" -> (raw["position"] as? Number)?.toInt()?.let { candidates.getOrNull(it - 1) }
                         ?.let(NoteAiResult::Open) ?: NoteAiResult.Notice("没有该位置的候选笔记")
@@ -131,12 +147,30 @@ internal class NoteAiModel(
                         NoteAiResult.Answer(content, emptyList(), emptyList())
                     }
                 }
+                val dur = nowMillis() - turnStartMs
+                when (result) {
+                    is NoteAiResult.Edit -> trace?.recordStep("edit", result.summary, dur)
+                    is NoteAiResult.Tags -> trace?.recordStep("tags", result.summary, dur)
+                    is NoteAiResult.CreateNote -> trace?.recordStep("create_note", result.summary, dur)
+                    is NoteAiResult.Rename -> trace?.recordStep("rename", result.summary, dur)
+                    is NoteAiResult.Answer -> if (trace != null && allowedTools != null) {
+                        trace.recordStep("read_notes", "整理问答结论（${result.points.size} 条要点）", dur)
+                    }
+                    else -> Unit
+                }
                 val memory = if (result is NoteAiResult.Search) AiJson.write(jobj("query" to result.query,
                     "candidates" to result.candidates.map { jobj("path" to it.path, "snippet" to it.snippet) })) else content
                 return result to memory
             }
             messages += turn.raw
             for (call in turn.toolCalls) {
+                if (allowedTools != null && call.name !in allowedReadNames) {
+                    val msg = "技能白名单未授权工具：${call.name}"
+                    trace?.recordBlocked(call.name, msg)
+                    messages += jobj("role" to "tool", "tool_call_id" to call.id, "content" to AiJson.write(jobj("error" to msg)))
+                    continue
+                }
+                val t0 = nowMillis()
                 val args = AiJson.parseOrNull(call.arguments)
                 val response = when (call.name) {
                     "search_notes" -> {
@@ -185,6 +219,17 @@ internal class NoteAiModel(
                     }
                     else -> jobj("error" to "未知工具")
                 }
+                trace?.recordStep(
+                    toolName = call.name,
+                    summary = when (call.name) {
+                        "search_notes" -> "搜索匹配 ${response["results"].list?.size ?: 0} 篇"
+                        "read_notes" -> "读取 ${response["notes"].list?.size ?: 0} 篇笔记"
+                        "read_image" -> "视觉读图 ${args["path"].str ?: ""}".trim()
+                        else -> call.name
+                    },
+                    durationMs = nowMillis() - t0,
+                    error = response["error"].str,
+                )
                 messages += jobj("role" to "tool", "tool_call_id" to call.id, "content" to AiJson.write(response))
             }
         }

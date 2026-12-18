@@ -28,6 +28,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -40,15 +44,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.fuan.notes.app.Fuan
 import com.fuan.notes.core.ai.NoteAiResult
 import com.fuan.notes.core.ai.NoteDraft
+import com.fuan.notes.core.ai.SkillScene
+import com.fuan.notes.core.ai.SpatialSkill
 import com.fuan.notes.core.ai.WritePreview
 import com.fuan.notes.core.vault.VaultPaths
+import com.fuan.notes.data.ai.SkillPlaygroundCoordinator
 import com.fuan.notes.ui.canvas.CanvasAiController
 import com.fuan.notes.ui.canvas.stripTitle
 import com.fuan.notes.ui.note.NoteAiController
 import com.fuan.notes.ui.note.NoteAiInspectorItem
 import com.fuan.notes.ui.note.WindowChromePalette
+import com.fuan.notes.ui.skills.openPlaygroundFromOutside
 import com.fuan.notes.ui.theme.FuanColors
 import com.pico.spatial.ui.design.Button
 import com.pico.spatial.ui.design.ButtonDefaults
@@ -66,6 +75,7 @@ import com.pico.spatial.ui.foundation.material.backgroundMaterial
 import com.pico.spatial.ui.foundation.vibrant.Vibrant
 import com.pico.spatial.ui.foundation.vibrant.vibrantEffect
 import com.pico.spatial.ui.platform.Material
+import com.pico.spatial.ui.platform.containers.LocalSpatialNavigator
 
 /**
  * 纯展示右侧独立 `Subwindow`（及窄窗/并排对照降级浮层）统一外壳：
@@ -79,6 +89,7 @@ private fun AiInspectorShell(
     isSubwindow: Boolean,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
+    headerAction: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val surfaceModifier = if (isSubwindow) {
@@ -131,6 +142,7 @@ private fun AiInspectorShell(
                     )
                 }
             }
+            headerAction?.invoke()
             IconButton(
                 onClick = onClose,
                 size = IconButtonDefaults.iconButtonSize(44.dp),
@@ -162,8 +174,17 @@ internal fun NoteAiInspectorContent(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val navigator = LocalSpatialNavigator.current
+    val repo = Fuan.repository
     val pendingNewNote = ai.pendingNewNote
     val selected = ai.selectedInspectorItem
+    var showAllSkills by remember { mutableStateOf(false) }
+    val noteSkills = remember(repo?.skills, repo?.settings?.disabledBuiltInSkills) {
+        repo?.allSkillsFor(SkillScene.NOTE).orEmpty().filter { it.enabled }
+    }
+    val customNoteSkills = remember(noteSkills) { noteSkills.filter { !it.builtIn && it.pinned } }
+    val extraNoteSkills = remember(noteSkills) { noteSkills.filter { !it.builtIn && !it.pinned } }
+
     val subtitle = when {
         pendingNewNote != null -> "新建笔记预览"
         ai.inspectorItems.isNotEmpty() -> "本篇会话 · 保留最近 ${ai.inspectorItems.size} 轮"
@@ -177,6 +198,13 @@ internal fun NoteAiInspectorContent(
         isSubwindow = isSubwindow,
         onClose = onClose,
         modifier = modifier,
+        headerAction = if (pendingNewNote == null) {
+            {
+                OpenPlaygroundMiniButton(palette = palette) {
+                    openPlaygroundFromOutside(navigator)
+                }
+            }
+        } else null,
     ) {
         if (pendingNewNote != null) {
             NewNotePreviewBody(
@@ -222,6 +250,32 @@ internal fun NoteAiInspectorContent(
                     if (hasNoteImages && onOpenPhotoIntent != null) {
                         AiQuickPromptChip("AI 读图整理本文照片", enabled = ready, palette = palette) {
                             onOpenPhotoIntent()
+                        }
+                    }
+                    if (customNoteSkills.isNotEmpty()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text("快捷技能", style = PicoTheme.typography.labelMedium, color = palette.tertiary)
+                        val visibleCustom = if (showAllSkills) customNoteSkills + extraNoteSkills else customNoteSkills.take(4)
+                        visibleCustom.forEach { sk ->
+                            AiQuickPromptChip(
+                                text = "★ ${sk.name}",
+                                enabled = ready,
+                                palette = palette,
+                                isCustomSkill = true,
+                            ) {
+                                ai.launchSkill(context, sk)
+                            }
+                        }
+                        if (!showAllSkills && (customNoteSkills.size > 4 || extraNoteSkills.isNotEmpty())) {
+                            Text(
+                                "展开全部 (${customNoteSkills.size + extraNoteSkills.size}) ▾",
+                                style = PicoTheme.typography.labelMedium,
+                                color = palette.accentLink,
+                                modifier = Modifier
+                                    .vibrantEffect(Vibrant.None)
+                                    .clickable { showAllSkills = true }
+                                    .padding(vertical = 4.dp),
+                            )
                         }
                     }
                     if (ai.busy) {
@@ -296,6 +350,18 @@ internal fun NoteAiInspectorContent(
                 Modifier.fillMaxSize().verticalScroll(bodyScrollState),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                val lastRun = ai.lastSuccessfulRun
+                if (lastRun != null) {
+                    SaveAsSkillHeaderStrip(palette = palette) {
+                        SkillPlaygroundCoordinator.prepareCapture(
+                            scene = SkillScene.NOTE,
+                            utterance = lastRun.utterance,
+                            usedTools = lastRun.usedTools,
+                            outcomeSnippet = lastRun.summary,
+                        )
+                        Fuan.openSkillPlayground(navigator)
+                    }
+                }
                 if (selected != null) {
                     InspectorResultBody(selected, ai, palette)
                 }
@@ -458,7 +524,16 @@ internal fun CanvasAiInspectorContent(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val navigator = LocalSpatialNavigator.current
+    val repo = Fuan.repository
     val confirm = ai.confirmRequest
+    var showAllCanvasSkills by remember { mutableStateOf(false) }
+    val canvasSkills = remember(repo?.skills, repo?.settings?.disabledBuiltInSkills) {
+        repo?.allSkillsFor(SkillScene.CANVAS).orEmpty().filter { it.enabled }
+    }
+    val customCanvasSkills = remember(canvasSkills) { canvasSkills.filter { !it.builtIn && it.pinned } }
+    val extraCanvasSkills = remember(canvasSkills) { canvasSkills.filter { !it.builtIn && !it.pinned } }
+
     if (confirm == null) {
         AiInspectorShell(
             title = "AI 助手",
@@ -467,12 +542,28 @@ internal fun CanvasAiInspectorContent(
             isSubwindow = isSubwindow,
             onClose = onClose,
             modifier = modifier,
+            headerAction = {
+                OpenPlaygroundMiniButton(palette = palette) {
+                    openPlaygroundFromOutside(navigator)
+                }
+            },
         ) {
             val hasContent = ai.hasCanvasContent
             Column(
                 Modifier.weight(1f, fill = isSubwindow).fillMaxWidth().verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                ai.lastSuccessfulRun?.let { lastRun ->
+                    SaveAsSkillHeaderStrip(palette = palette) {
+                        SkillPlaygroundCoordinator.prepareCapture(
+                            scene = SkillScene.CANVAS,
+                            utterance = lastRun.utterance,
+                            usedTools = lastRun.usedTools,
+                            outcomeSnippet = lastRun.summary,
+                        )
+                        Fuan.openSkillPlayground(navigator)
+                    }
+                }
                 Row(
                     verticalAlignment = Alignment.Top,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -516,6 +607,33 @@ internal fun CanvasAiInspectorContent(
                     ) {
                         ai.inspectorOpen = false
                         onOpenPhotoIntent()
+                    }
+                }
+                if (customCanvasSkills.isNotEmpty()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text("快捷技能", style = PicoTheme.typography.labelMedium, color = palette.tertiary)
+                    val visibleCustom = if (showAllCanvasSkills) customCanvasSkills + extraCanvasSkills else customCanvasSkills.take(4)
+                    visibleCustom.forEach { sk ->
+                        AiQuickPromptChip(
+                            text = "★ ${sk.name}",
+                            enabled = !ai.isBusy,
+                            palette = palette,
+                            isCustomSkill = true,
+                        ) {
+                            ai.inspectorOpen = false
+                            ai.launchSkill(sk)
+                        }
+                    }
+                    if (!showAllCanvasSkills && (customCanvasSkills.size > 4 || extraCanvasSkills.isNotEmpty())) {
+                        Text(
+                            "展开全部 (${customCanvasSkills.size + extraCanvasSkills.size}) ▾",
+                            style = PicoTheme.typography.labelMedium,
+                            color = palette.accentLink,
+                            modifier = Modifier
+                                .vibrantEffect(Vibrant.None)
+                                .clickable { showAllCanvasSkills = true }
+                                .padding(vertical = 4.dp),
+                        )
                     }
                 }
                 if (ai.isBusy) {
@@ -735,14 +853,22 @@ private fun AiQuickPromptChip(
     text: String,
     enabled: Boolean,
     palette: WindowChromePalette,
+    isCustomSkill: Boolean = false,
     onClick: () -> Unit,
 ) {
+    val bg = if (isCustomSkill) FuanColors.aiTint(palette.isDark) else palette.cardFill
+    val borderMod = if (isCustomSkill) {
+        Modifier.border(1.dp, FuanColors.aiBorder(palette.isDark), RoundedCornerShape(14.dp)).vibrantEffect(Vibrant.None)
+    } else {
+        Modifier
+    }
     Row(
         Modifier
             .fillMaxWidth()
             .heightIn(min = 46.dp)
             .clip(RoundedCornerShape(14.dp))
-            .background(palette.cardFill, RoundedCornerShape(14.dp))
+            .background(bg, RoundedCornerShape(14.dp))
+            .then(borderMod)
             .then(if (enabled) Modifier.spatialHoverEffect().clickable(onClick = onClick) else Modifier.alpha(0.45f))
             .semantics { contentDescription = text }
             .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -753,7 +879,11 @@ private fun AiQuickPromptChip(
             text,
             style = PicoTheme.typography.bodySmall,
             fontWeight = FontWeight.Medium,
-            color = if (enabled) palette.primary else palette.disabled,
+            color = when {
+                !enabled -> palette.disabled
+                isCustomSkill -> FuanColors.aiAccent(palette.isDark)
+                else -> palette.primary
+            },
             modifier = Modifier.weight(1f),
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
@@ -764,6 +894,52 @@ private fun AiQuickPromptChip(
             modifier = Modifier.size(15.dp),
             tint = if (enabled) palette.tertiary else palette.disabled,
         )
+    }
+}
+
+@Composable
+private fun OpenPlaygroundMiniButton(
+    palette: WindowChromePalette,
+    onClick: () -> Unit,
+) {
+    val aiColor = FuanColors.aiAccent(palette.isDark)
+    Box(
+        Modifier
+            .clip(CircleShape)
+            .background(FuanColors.aiTint(palette.isDark), CircleShape)
+            .border(1.dp, FuanColors.aiBorder(palette.isDark), CircleShape)
+            .vibrantEffect(Vibrant.None)
+            .spatialHoverEffect()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .semantics { contentDescription = "打开技能实验室" },
+    ) {
+        Text("＋ 实验室", style = PicoTheme.typography.labelMedium, color = aiColor, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+private fun SaveAsSkillHeaderStrip(
+    palette: WindowChromePalette,
+    onClick: () -> Unit,
+) {
+    val aiColor = FuanColors.aiAccent(palette.isDark)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(FuanColors.aiTint(palette.isDark), RoundedCornerShape(12.dp))
+            .border(1.dp, FuanColors.aiBorder(palette.isDark), RoundedCornerShape(12.dp))
+            .vibrantEffect(Vibrant.None)
+            .spatialHoverEffect()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .semantics { contentDescription = "存为技能" },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text("✨ 刚跑出不错的效果？", style = PicoTheme.typography.bodySmall, color = palette.primary)
+        Text("存为技能 →", style = PicoTheme.typography.labelMedium, color = aiColor, fontWeight = FontWeight.Bold)
     }
 }
 
