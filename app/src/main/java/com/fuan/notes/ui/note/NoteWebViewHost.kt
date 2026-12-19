@@ -69,6 +69,7 @@ import com.fuan.notes.core.vault.VaultPaths
 import com.fuan.notes.data.ApplyChangesResult
 import com.fuan.notes.data.NoteDocumentChange
 import com.fuan.notes.data.VaultRepository
+import com.fuan.notes.data.ai.AiServices
 import com.fuan.notes.data.stereo.StereoDisplayCache
 import com.fuan.notes.ui.page.PageDialog
 import com.fuan.notes.ui.page.PageState
@@ -434,9 +435,11 @@ fun NoteWebViewHost(
                                 }
                             } else if (activeMenu.kind == "selection" && !activeMenu.text.isNullOrBlank()) {
                                 val selText = activeMenu.text
-                                WebContextMenuRow("问 AI", chromePalette) {
-                                    contextMenuState = null
-                                    ctrl.ai?.openCommandBar()
+                                if (AiServices.isUiVisible) {
+                                    WebContextMenuRow("问 AI", chromePalette) {
+                                        contextMenuState = null
+                                        ctrl.ai?.openCommandBar()
+                                    }
                                 }
                                 WebContextMenuRow("复制", chromePalette) {
                                     contextMenuState = null

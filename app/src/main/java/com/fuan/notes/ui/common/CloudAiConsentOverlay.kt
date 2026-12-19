@@ -79,7 +79,7 @@ fun CloudAiConsentCard(
             color = primaryColor,
         )
         Text(
-            "你也可以随时在「设置 → AI 服务」切换为自己的 API Key。",
+            "你也可以随时在「设置 → AI 服务」关闭 AI，或切换为自己的 API Key。",
             style = PicoTheme.typography.bodySmall,
             color = secondaryColor,
         )

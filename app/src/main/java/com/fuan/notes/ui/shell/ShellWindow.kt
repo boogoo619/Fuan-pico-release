@@ -111,6 +111,7 @@ import com.fuan.notes.core.vault.FileKind
 import com.fuan.notes.core.vault.VaultPaths
 import com.fuan.notes.data.StartupPrefs
 import com.fuan.notes.data.VaultRepository
+import com.fuan.notes.data.ai.AiServices
 import com.fuan.notes.data.ai.CloudAiConsent
 import com.fuan.notes.ui.canvas.CanvasSelection
 import com.fuan.notes.ui.canvas.CanvasToolbar
@@ -298,6 +299,8 @@ private fun WindowContainerScope.ShellContent(
     }
     val context = LocalContext.current
     remember { StartupPrefs.init(context) }
+    remember { AiServices.init(context) }
+    val aiUiVisible = AiServices.isUiVisible
     val resolvedSession = remember(repo) {
         if (isPrimaryWindow && initialPath == null) {
             WindowSession.resolveForStartup(
@@ -468,6 +471,28 @@ private fun WindowContainerScope.ShellContent(
             startPagePhotoAi.dispose()
         }
     }
+    LaunchedEffect(aiUiVisible) {
+        if (!aiUiVisible) {
+            photoAi.close()
+            startPagePhotoAi.discard()
+            CloudAiConsent.dismiss()
+            state.tabs.forEach { tab ->
+                tab.page.editor?.ai?.let {
+                    it.stop()
+                    it.inspectorOpen = false
+                    it.dismissCommandBar(restoreFocus = false)
+                    it.dismissPhotoIntent()
+                }
+                tab.page.canvas?.ai?.let {
+                    it.stop()
+                    it.inspectorOpen = false
+                    it.commandBarOpen = false
+                    it.dismissPhotoIntent()
+                    if (it.confirmRequest != null) it.answerConfirm(false)
+                }
+            }
+        }
+    }
 
     // 拍后回窗分流：仅在相机取景场关闭且本窗口为发起者时消费事件
     LaunchedEffect(state) {
@@ -488,19 +513,29 @@ private fun WindowContainerScope.ShellContent(
                     if (ctrl != null) {
                         ctrl.insert(NoteMediaImport.formatMarkdown(paths))
                         ctrl.requestEditorFocus()
-                        ctrl.ai?.recentCapturedImages = paths
+                        if (AiServices.isUiVisible) {
+                            ctrl.ai?.recentCapturedImages = paths
+                        }
                     }
-                    state.notify("已插入 ${paths.size} 张空间照片", "AI 读图") {
-                        ctrl?.ai?.openPhotoIntent(paths)
-                            ?: state.notify("当前页面暂不支持 AI 读图", null, null)
+                    if (AiServices.isUiVisible) {
+                        state.notify("已插入 ${paths.size} 张空间照片", "AI 读图") {
+                            ctrl?.ai?.openPhotoIntent(paths)
+                                ?: state.notify("当前页面暂不支持 AI 读图", null, null)
+                        }
+                    } else {
+                        state.notify("已插入 ${paths.size} 张空间照片", null, null)
                     }
                 }
                 CaptureDeliveryBehavior.AUTO_ADD_CANVAS -> {
                     val canvas = targetPage?.canvas
                     canvas?.addImagesBatch(paths)
-                    state.notify("已加入 ${paths.size} 张空间照片", "AI 读图") {
-                        canvas?.ai?.openPhotoIntent(paths)
-                            ?: state.notify("当前页面暂不支持 AI 读图", null, null)
+                    if (AiServices.isUiVisible) {
+                        state.notify("已加入 ${paths.size} 张空间照片", "AI 读图") {
+                            canvas?.ai?.openPhotoIntent(paths)
+                                ?: state.notify("当前页面暂不支持 AI 读图", null, null)
+                        }
+                    } else {
+                        state.notify("已加入 ${paths.size} 张空间照片", null, null)
                     }
                 }
                 CaptureDeliveryBehavior.ASK_CREATE_NOTE -> {
@@ -666,14 +701,14 @@ private fun WindowContainerScope.ShellContent(
     val canvasInspectorOpen = activeCanvasAi?.let { it.inspectorOpen || it.confirmRequest != null } == true
     val photoAiOpen = viewImageDialog != null && photoAi.isOpen
     val startPageAiOpen = startPagePhotoAi.isOpen
-    val activeRightRoute = when {
+    val activeRightRoute = if (!aiUiVisible) null else when {
         photoAiOpen -> RightAiRoute.PHOTO_AI
         startPageAiOpen -> RightAiRoute.START_PAGE_PHOTO_AI
         canvasInspectorOpen -> RightAiRoute.CANVAS_AI
         noteInspectorOpen -> RightAiRoute.NOTE_AI
         else -> null
     }
-    val showAiFallbackOverlay = (minimal || state.comparing) && !photoAiOpen && (
+    val showAiFallbackOverlay = aiUiVisible && (minimal || state.comparing) && !photoAiOpen && (
         startPageAiOpen ||
             (activeNoteAi?.let { it.inspectorOpen && it.hasInspectorContent } == true) ||
             canvasHasConfirm
@@ -914,7 +949,7 @@ private fun WindowContainerScope.ShellContent(
             }
             if (!(e.isCtrlPressed || e.isMetaPressed)) return@onPreviewKeyEvent false
             when (e.key) {
-                Key.J -> if (viewImageDialog != null || activeNoteAi != null || activeCanvasAi != null) {
+                Key.J -> if (aiUiVisible && (viewImageDialog != null || activeNoteAi != null || activeCanvasAi != null)) {
                     toggleCommandBar()
                     true
                 } else false
@@ -1152,9 +1187,10 @@ private fun WindowContainerScope.ShellContent(
                 onCompare = { state.toggleCompare(null) },
                 palette = chromePalette,
                 minimal = minimal,
-                aiSidebarEnabled = !state.comparing && !minimal && (viewImageDialog != null || activeNoteAi != null || activeCanvasAi != null),
-                aiSidebarOpen = if (viewImageDialog != null) photoAi.isOpen else aiSidebarOpen,
-                aiSidebarBadge = if (viewImageDialog != null) false else aiSidebarBadge,
+                showAiSidebarButton = aiUiVisible,
+                aiSidebarEnabled = aiUiVisible && !state.comparing && !minimal && (viewImageDialog != null || activeNoteAi != null || activeCanvasAi != null),
+                aiSidebarOpen = aiUiVisible && (if (viewImageDialog != null) photoAi.isOpen else aiSidebarOpen),
+                aiSidebarBadge = aiUiVisible && (if (viewImageDialog != null) false else aiSidebarBadge),
                 onToggleAiSidebar = {
                     val dialog = viewImageDialog
                     when {
@@ -1188,7 +1224,7 @@ private fun WindowContainerScope.ShellContent(
     // 窗口级引路光（笔记 & 画布共用）：挂在底栏正中麦克风上方，Box 本身无手势不挡下层内容。
     val canvasPage = state.page?.takeIf { it.isCanvas && !state.comparing }?.canvas
     val canvasAi = canvasPage?.ai
-    if (viewImageDialog == null) {
+    if (aiUiVisible && viewImageDialog == null) {
         when {
             canvasPage != null && canvasAi != null -> Box(Modifier.fillMaxSize().zIndex(15f)) {
                 WindowGuideLightHost(
@@ -1339,7 +1375,7 @@ private fun WindowContainerScope.ShellContent(
     LaunchedEffect(activePhotoIntentPaths == null) {
         if (activePhotoIntentPaths == null) floatingPhotoVoice.stop()
     }
-    if (activePhotoIntentPaths != null) {
+    if (aiUiVisible && activePhotoIntentPaths != null) {
         val intentCtx = if (activePhotoIntentIsNote) PhotoIntentContext.NOTE else PhotoIntentContext.CANVAS
         val badge = if (activePhotoIntentIsNote) {
             "AI 读图 · 笔记中 ${activePhotoIntentPaths.size} 张照片"
@@ -1379,23 +1415,25 @@ private fun WindowContainerScope.ShellContent(
     }
 
     // 独立单行「指令胶囊」（⌘J / 顶栏入口 / 右栏「文字追问」）
-    when {
-        activeNoteAi?.commandBarOpen == true -> AiCommandBar(
-            open = true,
-            placeholder = activeNoteAi.commandBarPlaceholder(),
-            windowWidth = windowWidth,
-            palette = chromePalette,
-            onDismiss = { activeNoteAi.dismissCommandBar(restoreFocus = true) },
-            onSubmit = { activeNoteAi.runText(context, it) },
-        )
-        activeCanvasAi?.commandBarOpen == true -> AiCommandBar(
-            open = true,
-            placeholder = "输入画布指令…",
-            windowWidth = windowWidth,
-            palette = chromePalette,
-            onDismiss = { activeCanvasAi.commandBarOpen = false },
-            onSubmit = { activeCanvasAi.runText(it) },
-        )
+    if (aiUiVisible) {
+        when {
+            activeNoteAi?.commandBarOpen == true -> AiCommandBar(
+                open = true,
+                placeholder = activeNoteAi.commandBarPlaceholder(),
+                windowWidth = windowWidth,
+                palette = chromePalette,
+                onDismiss = { activeNoteAi.dismissCommandBar(restoreFocus = true) },
+                onSubmit = { activeNoteAi.runText(context, it) },
+            )
+            activeCanvasAi?.commandBarOpen == true -> AiCommandBar(
+                open = true,
+                placeholder = "输入画布指令…",
+                windowWidth = windowWidth,
+                palette = chromePalette,
+                onDismiss = { activeCanvasAi.commandBarOpen = false },
+                onSubmit = { activeCanvasAi.runText(it) },
+            )
+        }
     }
     ShellDialogs(state, windowWidth, windowHeight)
     val postCapture = pendingPostCapture
@@ -1404,6 +1442,7 @@ private fun WindowContainerScope.ShellContent(
             state = state,
             event = postCapture,
             palette = chromePalette,
+            showAi = aiUiVisible,
             onDismiss = { pendingPostCapture = null },
             onCreatePhotoNote = { folderPath, paths ->
                 val stamp = SimpleDateFormat("MM-dd HH-mm", Locale.ROOT).format(Date())
@@ -1438,7 +1477,7 @@ private fun WindowContainerScope.ShellContent(
             palette = chromePalette,
             windowTheme = state.display.theme,
             windowWidth = windowWidth,
-            aiOpen = photoAi.isOpen,
+            aiOpen = aiUiVisible && photoAi.isOpen,
             aiInputFocused = photoAiPanelFocused,
             darkroomEnabled = lightboxDarkroom,
             onToggleDarkroom = { lightboxDarkroom = !lightboxDarkroom },
@@ -1452,7 +1491,7 @@ private fun WindowContainerScope.ShellContent(
                 state.page?.dialog = null
                 Fuan.openPhotoWindow(navigator, path, playlist)
             },
-            onAskAi = toggleLightboxPhotoAi,
+            onAskAi = if (aiUiVisible) toggleLightboxPhotoAi else null,
             onCurrentPathChanged = { path ->
                 lightboxCurrentPath = path
                 val nodeId = if (viewImageDialog.origin == PhotoLightboxOrigin.CANVAS) {
@@ -1462,7 +1501,7 @@ private fun WindowContainerScope.ShellContent(
                 } else null
                 photoAi.onPathChanged(path, canvasNodeId = nodeId)
             },
-            aiFallbackOverlay = if (photoAi.isOpen && (minimal || state.comparing)) {
+            aiFallbackOverlay = if (aiUiVisible && photoAi.isOpen && (minimal || state.comparing)) {
                 {
                     val fallbackW = (windowWidth - 28.dp).coerceIn(260.dp, 380.dp)
                     val fallbackH = (windowHeight - 96.dp).coerceAtLeast(240.dp)
@@ -1930,6 +1969,7 @@ private fun PostCaptureSheet(
     state: ShellState,
     event: CaptureCompletionEvent,
     palette: WindowChromePalette,
+    showAi: Boolean = true,
     onDismiss: () -> Unit,
     onCreatePhotoNote: (folderPath: String, savedPaths: List<String>) -> Unit,
     onRequestAi: (CaptureOrigin, List<String>, String?) -> Unit,
@@ -1942,8 +1982,8 @@ private fun PostCaptureSheet(
     val preview by produceState<ImageBitmap?>(null, firstPath) {
         value = loadBitmap(state.repo.files.file(firstPath), 320)
     }
-    val preferDocument by produceState(false, paths) {
-        value = withContext(Dispatchers.IO) {
+    val preferDocument by produceState(false, paths, showAi) {
+        value = if (!showAi) false else withContext(Dispatchers.IO) {
             paths.any { StereoDisplayCache.inspectCached(state.repo.files.file(it))?.metadata?.captureMode == StereoCaptureMode.DOCUMENT }
         }
     }
@@ -1954,8 +1994,8 @@ private fun PostCaptureSheet(
         onDismiss()
         onRequestAi(event.origin, paths, clean)
     }
-    val voice = remember(state.repo, event) {
-        InlineVoiceController(
+    val voice = remember(state.repo, event, showAi) {
+        if (!showAi) null else InlineVoiceController(
             repo = state.repo,
             context = context,
             scope = scope,
@@ -1966,17 +2006,17 @@ private fun PostCaptureSheet(
             },
         )
     }
-    var voiceActive by remember(voice) { mutableStateOf(true) }
+    var voiceActive by remember(voice) { mutableStateOf(voice != null) }
     DisposableEffect(voice) {
         onDispose {
             voiceActive = false
-            voice.dispose()
+            voice?.dispose()
         }
     }
 
     val targetDirLabel = event.origin.folderPath.trim('/').ifEmpty { "仓库根目录" }
-    val quickIntents = remember(preferDocument) {
-        photoQuickIntents(PhotoIntentContext.START_PAGE, preferDocument)
+    val quickIntents = remember(preferDocument, showAi) {
+        if (!showAi) emptyList() else photoQuickIntents(PhotoIntentContext.START_PAGE, preferDocument)
     }
 
     Sheet(onDismissRequest = onDismiss, title = { Text("如何使用本次拍摄的照片？") }) {
@@ -2028,52 +2068,54 @@ private fun PostCaptureSheet(
                 }
             }
 
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(PicoTheme.colorScheme.labelPrimary.copy(alpha = 0.05f))
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+            if (showAi && voice != null) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(PicoTheme.colorScheme.labelPrimary.copy(alpha = 0.05f))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Icon(FuanIcons.Sparkles, null, Modifier.size(16.dp), tint = palette.accentLink)
-                    Text(
-                        "AI 读图（按你的要求整理为新笔记）",
-                        style = PicoTheme.typography.titleSmall,
-                        color = PicoTheme.colorScheme.labelPrimary,
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(FuanIcons.Sparkles, null, Modifier.size(16.dp), tint = palette.accentLink)
+                        Text(
+                            "AI 读图（按你的要求整理为新笔记）",
+                            style = PicoTheme.typography.titleSmall,
+                            color = PicoTheme.colorScheme.labelPrimary,
+                        )
+                    }
+                    PhotoIntentInputRow(
+                        value = intentText,
+                        onValueChange = { intentText = it },
+                        voiceState = voice.runnerState,
+                        voiceEndMode = voice.currentEndMode(),
+                        busy = false,
+                        placeholder = "说或写下想整理成什么，留空按默认整理…",
+                        palette = palette,
+                        onVoicePress = {
+                            if (voice.runnerState == VoiceAgentRunner.State.IDLE) {
+                                CloudAiConsent.runWithConsent(context) {
+                                    if (voiceActive) voice.press()
+                                }
+                            } else {
+                                voice.press()
+                            }
+                        },
+                        onSubmit = { submitAi(null) },
+                        allowEmptySubmit = true,
+                    )
+                    PhotoQuickIntentChips(
+                        intents = quickIntents,
+                        enabled = voice.runnerState == com.fuan.notes.core.ai.VoiceAgentRunner.State.IDLE,
+                        palette = palette,
+                        onSelect = { chip -> submitAi(chip.prompt) },
                     )
                 }
-                PhotoIntentInputRow(
-                    value = intentText,
-                    onValueChange = { intentText = it },
-                    voiceState = voice.runnerState,
-                    voiceEndMode = voice.currentEndMode(),
-                    busy = false,
-                    placeholder = "说或写下想整理成什么，留空按默认整理…",
-                    palette = palette,
-                    onVoicePress = {
-                        if (voice.runnerState == VoiceAgentRunner.State.IDLE) {
-                            CloudAiConsent.runWithConsent(context) {
-                                if (voiceActive) voice.press()
-                            }
-                        } else {
-                            voice.press()
-                        }
-                    },
-                    onSubmit = { submitAi(null) },
-                    allowEmptySubmit = true,
-                )
-                PhotoQuickIntentChips(
-                    intents = quickIntents,
-                    enabled = voice.runnerState == com.fuan.notes.core.ai.VoiceAgentRunner.State.IDLE,
-                    palette = palette,
-                    onSelect = { chip -> submitAi(chip.prompt) },
-                )
             }
 
             Row(

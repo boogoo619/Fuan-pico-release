@@ -346,6 +346,7 @@ private fun TabletopVolumeContent(
     val snack = LocalSnackbarHostState.current
     val scope = rememberCoroutineScope()
     remember { AiServices.init(context) }
+    val aiUiVisible = AiServices.isUiVisible
     val model3dJobs by Model3dGenerationManager.jobs.collectAsState()
 
     val state = remember(repo, document) {
@@ -456,6 +457,11 @@ private fun TabletopVolumeContent(
     var multiSelectMode by remember { mutableStateOf(false) }
     var selectionAdjustExpanded by remember { mutableStateOf(false) }
     var showAiPlaceholderDialog by remember { mutableStateOf(false) }
+    LaunchedEffect(aiUiVisible) {
+        if (!aiUiVisible) {
+            showAiPlaceholderDialog = false
+        }
+    }
     var aiPromptDraft by remember { mutableStateOf("") }
     var renamingModelId by remember { mutableStateOf<String?>(null) }
     var renameModelDraft by remember { mutableStateOf("") }
@@ -714,13 +720,17 @@ private fun TabletopVolumeContent(
             },
             onRetryAiModel = { node ->
                 AiServices.init(context)
-                Model3dGenerationManager.retryGeneration(
-                    repo = repo,
-                    canvasPath = state.path,
-                    node = node,
-                    config = AiServices.config,
-                    onNotice = notify,
-                )
+                if (!AiServices.isUiVisible) {
+                    notify("请在设置 → AI 服务中开启 AI 后再重试")
+                } else {
+                    Model3dGenerationManager.retryGeneration(
+                        repo = repo,
+                        canvasPath = state.path,
+                        node = node,
+                        config = AiServices.config,
+                        onNotice = notify,
+                    )
+                }
             },
             onGroupCreated = {
                 multiSelectMode = false
@@ -845,7 +855,7 @@ private fun TabletopVolumeContent(
     }
 
     // —— AI 生成 3D 模型弹窗（PICO Sheet，始终走用户自备 Tripo API） ——
-    if (showAiPlaceholderDialog) {
+    if (aiUiVisible && showAiPlaceholderDialog) {
         AiServices.init(context)
         val aiCfg = AiServices.config
         var selectedPreset by remember(showAiPlaceholderDialog, aiCfg.model3dPreset) {
@@ -2046,6 +2056,7 @@ private fun TabletopModelPanel(
     onImportModels: () -> Unit,
     onOpenAiPlaceholder: () -> Unit,
 ) {
+    val aiUiVisible = AiServices.isUiVisible
     var selectedColor by remember { mutableStateOf("1") }
     var customLabel by remember { mutableStateOf("") }
     val fieldColors = if (palette.isPaper) {
@@ -2062,7 +2073,7 @@ private fun TabletopModelPanel(
 
     ToolbarPopoverFrame(
         title = "模型与棋子",
-        subtitle = "预设几何棋子、导入 .glb/.usdz 或 AI 生成 3D 模型",
+        subtitle = if (aiUiVisible) "预设几何棋子、导入 .glb/.usdz 或 AI 生成 3D 模型" else "预设几何棋子或导入 .glb/.usdz",
         width = 420.dp,
         palette = palette,
         onDismiss = onDismiss,
@@ -2170,21 +2181,23 @@ private fun TabletopModelPanel(
                 Spacer(Modifier.width(6.dp))
                 Text("导入模型 (.glb/.usdz)", color = palette.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            Button(
-                onClick = onOpenAiPlaceholder,
-                enabled = !state.aiLocked,
-                size = ButtonDefaults.Regular,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = palette.activePillFill,
-                    contentColor = palette.activePillContent,
-                ),
-                modifier = Modifier
-                    .weight(1f)
-                    .semantics { contentDescription = "AI 生成 3D 模型" },
-            ) {
-                Icon(FuanIcons.Sparkles, contentDescription = null, modifier = Modifier.size(18.dp), tint = palette.activePillContent)
-                Spacer(Modifier.width(6.dp))
-                Text("AI 生成 3D 模型", color = palette.activePillContent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (aiUiVisible) {
+                Button(
+                    onClick = onOpenAiPlaceholder,
+                    enabled = !state.aiLocked,
+                    size = ButtonDefaults.Regular,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = palette.activePillFill,
+                        contentColor = palette.activePillContent,
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .semantics { contentDescription = "AI 生成 3D 模型" },
+                ) {
+                    Icon(FuanIcons.Sparkles, contentDescription = null, modifier = Modifier.size(18.dp), tint = palette.activePillContent)
+                    Spacer(Modifier.width(6.dp))
+                    Text("AI 生成 3D 模型", color = palette.activePillContent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
         }
     }

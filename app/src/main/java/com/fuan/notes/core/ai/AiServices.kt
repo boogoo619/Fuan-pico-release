@@ -39,6 +39,7 @@ enum class Model3dPreset(val raw: String, val label: String, val modelId: String
 }
 
 enum class AiServiceMode(val raw: String, val label: String) {
+    OFF("off", "关闭"),
     CLOUD("cloud", "浮案云服务"),
     CUSTOM("custom", "自定义 API");
 
@@ -183,6 +184,7 @@ data class AiConfig(
     val judgeEndpoint: String = AiDefaults.JUDGE_ENDPOINT,
     val judgeModel: String = AiDefaults.JUDGE_MODEL,
 ) {
+    val isOff: Boolean get() = mode == AiServiceMode.OFF
     val isCloud: Boolean get() = mode == AiServiceMode.CLOUD
 
     fun effectiveCloudBaseUrl(): String? = normalizedBaseUrlOrNull(cloudBaseUrl)
@@ -220,8 +222,9 @@ data class AiConfig(
 
     fun effectiveSpeechKey(): String = if (isCloud) AiDefaults.CLOUD_AUTH_SENTINEL else cleanedKey(speechKey)
 
-    /** 解析生效的视觉模型连接配置；云服务走网关 `/v1/vision`，自定义模式按开关复用主大模型或独立配置。 */
+    /** 解析生效的视觉模型连接配置；关闭时返回 null，云服务走网关 `/v1/vision`，自定义模式按开关复用主大模型或独立配置。 */
     fun effectiveVisionEndpoint(): VisionEndpoint? {
+        if (isOff) return null
         if (isCloud) {
             val base = effectiveCloudBaseUrl() ?: return null
             return VisionEndpoint("$base/v1/vision", AiDefaults.VISION_MODEL, AiDefaults.CLOUD_AUTH_SENTINEL)
@@ -243,6 +246,7 @@ data class AiConfig(
     }
 
     fun effectiveModel3dEndpoint(presetOverride: Model3dPreset? = null): Model3dEndpoint? {
+        if (isOff) return null
         val base = effectiveModel3dBaseUrl() ?: return null
         val key = cleanedKey(model3dKey).ifEmpty { return null }
         return Model3dEndpoint(
@@ -254,8 +258,9 @@ data class AiConfig(
         )
     }
 
-    /** 某一项是否配好（3D 始终校验自备 Tripo 地址与 Key；其余四项在云服务模式只需网关地址合法，自定义模式按项校验）。 */
+    /** 某一项是否配好（关闭时恒为 false；3D 始终校验自备 Tripo 地址与 Key；其余四项在云服务模式只需网关地址合法，自定义模式按项校验）。 */
     fun isConfigured(service: AiService): Boolean {
+        if (isOff) return false
         if (service == AiService.MODEL_3D) return effectiveModel3dEndpoint() != null
         if (isCloud) return effectiveCloudBaseUrl() != null
         return when (service) {
@@ -267,6 +272,8 @@ data class AiConfig(
         }
     }
 
+    val hasAnyConfiguredService: Boolean get() = !isOff && AiService.entries.any(::isConfigured)
+    val isAiUiVisible: Boolean get() = hasAnyConfiguredService
     val isVisionReady: Boolean get() = isConfigured(AiService.VISION)
     val isModel3dReady: Boolean get() = isConfigured(AiService.MODEL_3D)
 

@@ -44,6 +44,7 @@ import com.fuan.notes.core.canvas.CanvasPoint
 import com.fuan.notes.core.canvas.CanvasRect
 import com.fuan.notes.core.canvas.CanvasSizes
 import com.fuan.notes.core.canvas.tabletopModelRenameInitial
+import com.fuan.notes.data.ai.AiServices
 import com.fuan.notes.ui.common.FuanIcons
 import com.fuan.notes.ui.common.DialogButtonRow
 import com.pico.spatial.ui.design.Button
@@ -75,6 +76,7 @@ import com.pico.spatial.ui.platform.Material
 /** 操作胶囊：单选时按对象类型，手动或键盘多选显示「成组 · 删除」。 */
 @Composable
 internal fun CanvasCapsules(state: CanvasState) {
+    val showAi = AiServices.isUiVisible
     val doc = state.doc
     val multi = state.multiSelection
     val node = state.selectedNode
@@ -84,7 +86,7 @@ internal fun CanvasCapsules(state: CanvasState) {
             val bounds = doc.nodes.filter { it.id in multi }.map(state::displayFrame).reduceOrNull(CanvasRect::union) ?: return
             val selectedImages = doc.nodes.filter { it.id in multi && it.kind == CanvasItemKind.IMAGE && !it.file.isNullOrBlank() }
             Capsule(state, bounds) {
-                if (selectedImages.isNotEmpty()) {
+                if (showAi && selectedImages.isNotEmpty()) {
                     CapsuleButton(FuanIcons.Sparkles, "AI 读图") {
                         state.ai?.openPhotoIntent(
                             paths = selectedImages.mapNotNull { it.file },
@@ -98,7 +100,7 @@ internal fun CanvasCapsules(state: CanvasState) {
         }
         node != null && state.connectingFrom == null -> {
             val kind = node.kind ?: return
-            Capsule(state, state.displayFrame(node)) { NodeButtons(state, node, kind) }
+            Capsule(state, state.displayFrame(node)) { NodeButtons(state, node, kind, showAi) }
         }
         edge != null -> {
             val mid = state.edgeCurve(edge)?.midpoint ?: return
@@ -108,7 +110,7 @@ internal fun CanvasCapsules(state: CanvasState) {
 }
 
 @Composable
-private fun NodeButtons(state: CanvasState, node: CanvasNode, kind: CanvasItemKind) {
+private fun NodeButtons(state: CanvasState, node: CanvasNode, kind: CanvasItemKind, showAi: Boolean) {
     val id = node.id
     if (state.editingId == id) {
         Button(
@@ -133,9 +135,11 @@ private fun NodeButtons(state: CanvasState, node: CanvasNode, kind: CanvasItemKi
         }
         CanvasItemKind.IMAGE -> {
             CapsuleButton(PicoIcons.Outlined.Picture, "查看") { state.viewImage(node.file.orEmpty(), nodeId = id) }
-            CapsuleButton(FuanIcons.Sparkles, "AI 读图") {
-                val path = node.file.orEmpty()
-                if (path.isNotBlank()) state.ai?.openPhotoIntent(listOf(path), listOf(id))
+            if (showAi) {
+                CapsuleButton(FuanIcons.Sparkles, "AI 读图") {
+                    val path = node.file.orEmpty()
+                    if (path.isNotBlank()) state.ai?.openPhotoIntent(listOf(path), listOf(id))
+                }
             }
             CapsuleButton(FuanIcons.Connect, "连线") { state.startConnecting(id) }
             MenuButton(PicoIcons.Outlined.Ellipsis, "更多", iconOnly = true) { dismiss -> MoreItems(state, node, kind, dismiss) }
@@ -312,6 +316,7 @@ private fun MoreItems(state: CanvasState, node: CanvasNode, kind: CanvasItemKind
 /** 长按对象弹出的菜单：与操作胶囊相同的内容（加速入口）。 */
 @Composable
 internal fun CanvasItemMenu(state: CanvasState, node: CanvasNode, kind: CanvasItemKind, dismiss: () -> Unit) {
+    val showAi = AiServices.isUiVisible
     val id = node.id
     Menu(onDismissRequest = dismiss) {
         when (kind) {
@@ -331,10 +336,12 @@ internal fun CanvasItemMenu(state: CanvasState, node: CanvasNode, kind: CanvasIt
             }
             CanvasItemKind.IMAGE -> {
                 MenuRow("查看", PicoIcons.Outlined.Picture) { dismiss(); state.viewImage(node.file.orEmpty(), nodeId = id) }
-                MenuRow("AI 读图", FuanIcons.Sparkles) {
-                    dismiss()
-                    val path = node.file.orEmpty()
-                    if (path.isNotBlank()) state.ai?.openPhotoIntent(listOf(path), listOf(id))
+                if (showAi) {
+                    MenuRow("AI 读图", FuanIcons.Sparkles) {
+                        dismiss()
+                        val path = node.file.orEmpty()
+                        if (path.isNotBlank()) state.ai?.openPhotoIntent(listOf(path), listOf(id))
+                    }
                 }
                 MenuRow("连线", FuanIcons.Connect) { dismiss(); state.startConnecting(id) }
                 MoreItems(state, node, kind, dismiss)

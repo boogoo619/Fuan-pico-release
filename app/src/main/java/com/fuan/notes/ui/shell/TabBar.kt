@@ -138,6 +138,7 @@ fun TabBar(
     onCompare: () -> Unit,
     palette: WindowChromePalette = WindowChromePalette.of(state.display.theme),
     minimal: Boolean = false,
+    showAiSidebarButton: Boolean = true,
     aiSidebarEnabled: Boolean = false,
     aiSidebarOpen: Boolean = false,
     aiSidebarBadge: Boolean = false,
@@ -337,7 +338,7 @@ fun TabBar(
                 selected = comparing,
                 onClick = onCompare,
             )
-            if (!minimal && !comparing) {
+            if (!minimal && !comparing && showAiSidebarButton) {
                 BarButton(
                     FuanIcons.SidebarRight,
                     if (aiSidebarOpen) "收起 AI 侧栏" else "AI 侧栏",

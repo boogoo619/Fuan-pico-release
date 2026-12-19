@@ -144,15 +144,49 @@ internal fun CenterMicIsland(
 }
 
 /**
- * 将左、中、右三座岛排在同一透明容器内：中岛严格落在容器水平中线（即窗口中线），
- * 左右两岛各自以 12 dp 透明缝隙紧贴中岛两侧，即使左右岛宽略有差异也不会产生多余玻璃边。
+ * 将左、中、右三座岛排在同一透明容器内：
+ * - [center] 非空时，中岛严格落在容器水平中线（即窗口中线），左右两岛各自以 12 dp 透明缝隙紧贴中岛两侧；
+ * - [center] 为 null 时退场为居中双岛（无幽灵对称留白，仅靠 [FloatingToolbarTokens.IslandGap] 隔开）或单侧单岛。
  */
 @Composable
 internal fun CenteredThreeIslands(
     left: (@Composable () -> Unit)?,
-    center: @Composable () -> Unit,
+    center: (@Composable () -> Unit)?,
     right: (@Composable () -> Unit)?,
 ) {
+    if (center == null) {
+        if (left == null && right == null) return
+        if (left == null) {
+            right?.invoke()
+            return
+        }
+        if (right == null) {
+            left()
+            return
+        }
+        val gapPx = with(LocalDensity.current) { FloatingToolbarTokens.IslandGap.roundToPx() }
+        Layout(
+            contents = listOf(left, right),
+        ) { (l, r), constraints ->
+            val loose = constraints.copy(minWidth = 0, maxWidth = Constraints.Infinity, minHeight = 0)
+            val lp = l.firstOrNull()?.measure(loose)
+            val rp = r.firstOrNull()?.measure(loose)
+            val lw = lp?.width ?: 0
+            val rw = rp?.width ?: 0
+            val h = maxOf(lp?.height ?: 0, rp?.height ?: 0)
+            val totalW = if (lp != null && rp != null) lw + gapPx + rw else lw + rw
+            layout(totalW, h) {
+                if (lp != null && rp != null) {
+                    lp.place(0, (h - lp.height) / 2)
+                    rp.place(lw + gapPx, (h - rp.height) / 2)
+                } else {
+                    lp?.place((totalW - lw) / 2, (h - lp.height) / 2)
+                    rp?.place((totalW - rw) / 2, (h - rp.height) / 2)
+                }
+            }
+        }
+        return
+    }
     if (left == null && right == null) {
         center()
         return

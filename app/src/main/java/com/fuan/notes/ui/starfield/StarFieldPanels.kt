@@ -375,8 +375,9 @@ private fun StarCardBody(path: String, size: StarFieldCardSize, slot: StarCardSl
                 Text(preview, fontSize = 19.sp, lineHeight = 31.sp, color = StarInk, maxLines = 5, overflow = TextOverflow.Ellipsis)
             }
         }
+        val aiUiVisible = AiServices.isUiVisible
         val ai = controller.ai
-        if (ai != null && ai.isAvailable) {
+        if (aiUiVisible && ai != null && ai.isAvailable) {
             val context = LocalContext.current
             val title = VaultPaths.title(path)
             Row(
@@ -613,14 +614,17 @@ object StarCardScroll {
 /** 左手面板：语音（最大、居中；AI 运行中变「停止」）、撤销（改过标签时）、还原、复位、排布三段、退出。只放按钮，不显示识别出的文字。 */
 @Composable
 fun StarPalmPanel(controller: StarFieldController, onRestore: () -> Unit, onReset: () -> Unit, onArrange: (StarFieldArrangement) -> Unit, onExit: () -> Unit) {
+    val aiUiVisible = AiServices.isUiVisible
     Column(
         Modifier.width(280.dp).clip(RoundedCornerShape(28.dp)).background(StarGlass)
             .border(1.dp, StarGlassLine, RoundedCornerShape(28.dp)).padding(14.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        VoiceButton(controller, big = true)
-        AiHint(controller)
+        if (aiUiVisible) {
+            VoiceButton(controller, big = true)
+            AiHint(controller)
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             SmallButton(StarIcons.PutBack, "还原", onRestore)
             SmallButton(StarIcons.Recenter, "复位", onReset)
@@ -771,6 +775,7 @@ private fun QuickPrompt(label: String, ai: Boolean = false, customSkill: Boolean
 
 @Composable
 private fun QuickPromptSection(controller: StarFieldController, onCollapseMenu: () -> Unit) {
+    val aiUiVisible = AiServices.isUiVisible
     val ai = controller.ai
     if (controller.repo.index.notes.size == 1) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -778,7 +783,7 @@ private fun QuickPromptSection(controller: StarFieldController, onCollapseMenu: 
         }
         return
     }
-    if (ai != null && ai.isAvailable) {
+    if (aiUiVisible && ai != null && ai.isAvailable) {
         val context = LocalContext.current
         val allStarSkills = remember(controller.repo.skills, controller.repo.settings.disabledBuiltInSkills) {
             controller.repo.allSkillsFor(SkillScene.STAR_MAP)
@@ -843,6 +848,7 @@ fun StarCompanionDockPill(
     onRestore: () -> Unit,
     onExit: () -> Unit,
 ) {
+    val aiUiVisible = AiServices.isUiVisible
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Bottom, horizontalAlignment = Alignment.CenterHorizontally) {
         Row(
             Modifier
@@ -858,7 +864,9 @@ fun StarCompanionDockPill(
                 if (menuOpen) "收起星图面板" else "展开星图面板",
                 onToggleMenu,
             )
-            VoiceButton(controller, big = true)
+            if (aiUiVisible) {
+                VoiceButton(controller, big = true)
+            }
             if (controller.hasFrontOrHighlight) {
                 Icon2(StarIcons.PutBack, "归位", onRestore)
             }
@@ -876,13 +884,16 @@ fun StarCompanionDockDrawer(
     filterScrollState: ScrollState = rememberScrollState(),
     onCollapseMenu: () -> Unit = {},
 ) {
+    val aiUiVisible = AiServices.isUiVisible
     Column(
         Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.Bottom,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        AiHint(controller, compact = true)
-        Spacer(Modifier.height(6.dp))
+        if (aiUiVisible) {
+            AiHint(controller, compact = true)
+            Spacer(Modifier.height(6.dp))
+        }
         Column(
             Modifier
                 .clip(RoundedCornerShape(28.dp))

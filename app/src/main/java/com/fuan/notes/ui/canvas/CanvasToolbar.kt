@@ -56,6 +56,7 @@ import com.fuan.notes.core.settings.NoteTheme
 import com.fuan.notes.core.vault.FileKind
 import com.fuan.notes.core.vault.VaultPaths
 import com.fuan.notes.data.CanvasDrawPrefs
+import com.fuan.notes.data.ai.AiServices
 import com.fuan.notes.ui.common.FuanIcons
 import com.fuan.notes.ui.common.CenterMicIsland
 import com.fuan.notes.ui.common.CenteredThreeIslands
@@ -123,6 +124,7 @@ fun CanvasToolbar(
         state.repo.updateSettings { it.copy(theme = theme, canvasTheme = theme.toCanvasTheme()) }
     },
     onCapture: () -> Unit = {},
+    showAi: Boolean = AiServices.isUiVisible,
 ) {
     val context = LocalContext.current
     val pickPhotos = {
@@ -185,12 +187,12 @@ fun CanvasToolbar(
             SubcomposeLayout { constraints ->
                 val available = CanvasToolbarMetrics.availableContentWidth(this, windowWidth, constraints.maxWidth)
                 val labeledWidth = subcompose(CanvasToolbarSlot.WidthProbe) {
-                    CanvasToolbarControls(state, barPalette, palette, pickPhotos, pickFiles, onCapture, onSelectTheme, compact = false, measureOnly = true)
+                    CanvasToolbarControls(state, barPalette, palette, pickPhotos, pickFiles, onCapture, onSelectTheme, compact = false, measureOnly = true, showAi = showAi)
                 }.single().measure(constraints.copy(minWidth = 0, maxWidth = Constraints.Infinity)).width
                 val compact = windowWidth > 0.dp && CanvasToolbarMetrics.useIconsOnly(available, labeledWidth)
                 val maxWidth = if (windowWidth > 0.dp) available.coerceAtLeast(constraints.minWidth) else constraints.maxWidth
                 val toolbar = subcompose(CanvasToolbarSlot.Controls) {
-                    CanvasToolbarControls(state, barPalette, palette, pickPhotos, pickFiles, onCapture, onSelectTheme, compact)
+                    CanvasToolbarControls(state, barPalette, palette, pickPhotos, pickFiles, onCapture, onSelectTheme, compact, showAi = showAi)
                 }.single().measure(constraints.copy(minWidth = 0, maxWidth = maxWidth))
                 layout(toolbar.width, toolbar.height) { toolbar.place(0, 0) }
             }
@@ -211,6 +213,7 @@ private fun CanvasToolbarControls(
     onSelectTheme: (NoteTheme) -> Unit,
     compact: Boolean,
     measureOnly: Boolean = false,
+    showAi: Boolean = AiServices.isUiVisible,
 ) {
     val context = LocalContext.current
     // AI 运行期间不能新建（canvas-ai.md 第 5 节）；视图、外观、选择模式照常
@@ -227,9 +230,7 @@ private fun CanvasToolbarControls(
                 }
             }
         },
-        center = {
-            CenterMicIsland(barPalette) { CanvasMicButton(state, barPalette) }
-        },
+        center = if (showAi) ({ CenterMicIsland(barPalette) { CanvasMicButton(state, barPalette) } }) else null,
         right = {
             FloatingToolbarIsland(barPalette) {
                 MultiSelectButton(state, compact, barPalette)

@@ -19,10 +19,11 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * 星图 AI 三项服务的配置（含三个 key），整份加密后存进应用内部的 SharedPreferences（与 [com.fuan.notes.data.sync.OssCredentialStore] 同一做法）：
+ * AI 服务配置（含模式 `off` / `cloud` / `custom` 及自定义端点与 Key），整份加密后存进应用内部的 SharedPreferences（与 [com.fuan.notes.data.sync.OssCredentialStore] 同一做法）：
  * 密钥是 Android Keystore 里生成的 AES-256-GCM 密钥，不可导出；每次加密用新的随机 IV，存储格式为 Base64(IV ‖ 密文含 GCM 标签)。
  *
  * - 本设备一份（不按仓库分），**不进仓库、不进 `.fuan/`、不随 OSS 同步、不进日志**（star-map-ai.md 第 1 节）；
+ * - 切换为 `off` 模式时完整保留已存储的自定义端点与 Key，切回 `custom` 即可恢复；
  * - prefs 已从备份与设备迁移中排除（res/xml/backup_rules.xml、data_extraction_rules.xml）。
  */
 data class GatewayAuthState(

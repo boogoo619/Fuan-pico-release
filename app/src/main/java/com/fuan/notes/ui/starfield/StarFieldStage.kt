@@ -81,6 +81,7 @@ import com.fuan.notes.core.starfield.V3
 import com.fuan.notes.data.SoundPrefs
 import com.fuan.notes.data.StarFieldStore
 import com.fuan.notes.data.VaultRepository
+import com.fuan.notes.data.ai.AiServices
 import com.fuan.notes.data.ai.CloudAiConsent
 import com.fuan.notes.data.ai.StarAiController
 import com.fuan.notes.ui.camera.CameraSessionCoordinator
@@ -460,6 +461,8 @@ private fun StarFieldContent(repo: VaultRepository, selectPath: String?, session
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     remember { SoundPrefs.init(context) }
+    remember { AiServices.init(context) }
+    val aiUiVisible = AiServices.isUiVisible
     val metersPerDp = LocalPhysicalLengthConverter.current.dpToLength(1.dp, LengthUnit.Meters).takeIf { it > 0 && it.isFinite() } ?: 0.001f
 
     val titleSlots = remember { List(TITLE_POOL) { StarPanelSlot(Entity().apply { setName("starfield.title.$it") }) } }
@@ -494,6 +497,13 @@ private fun StarFieldContent(repo: VaultRepository, selectPath: String?, session
     val audio = remember { StarFieldAudio(context) }
 
     var controller by remember { mutableStateOf<StarFieldController?>(null) }
+    LaunchedEffect(aiUiVisible) {
+        if (!aiUiVisible) {
+            ai?.stop()
+            controller?.dismissReflection()
+            CloudAiConsent.dismiss()
+        }
+    }
     var input by remember { mutableStateOf<StarFieldInput?>(null) }
     // 默认简洁紧凑的悬浮底栏，为环绕星域保留前方视野
     var dockMenuOpen by remember { mutableStateOf(false) }
@@ -571,10 +581,12 @@ private fun StarFieldContent(repo: VaultRepository, selectPath: String?, session
         }
     }
     val triggerStarVoice: () -> Unit = {
-        val a = ai
-        if (a != null) {
-            if (a.isBusy) a.pressVoice()
-            else if (a.isAvailable) CloudAiConsent.runWithConsent(context) { a.pressVoice() }
+        if (AiServices.isUiVisible) {
+            val a = ai
+            if (a != null) {
+                if (a.isBusy) a.pressVoice()
+                else if (a.isAvailable) CloudAiConsent.runWithConsent(context) { a.pressVoice() }
+            }
         }
     }
     val handleStarBack: () -> Unit = {
@@ -662,7 +674,7 @@ private fun StarFieldContent(repo: VaultRepository, selectPath: String?, session
         StarPanelTheme {
             val ctl = controller
             val text = ctl?.reflectionText
-            if (ctl != null && text != null) {
+            if (aiUiVisible && ctl != null && text != null) {
                 val density = LocalDensity.current
                 var saveSkillStatus by remember(text) { mutableStateOf<String?>(null) }
                 val starAi = ai
@@ -697,13 +709,15 @@ private fun StarFieldContent(repo: VaultRepository, selectPath: String?, session
     val noticeComp = attachmentPanelComponent(size = panelSize(StarCanvasNoticeSizes.W, StarCanvasNoticeSizes.H)) { StarPanelTheme { StarCanvasNoticeView(canvasNotice) } }
     val tagFloatComps = List(TAG_FLOAT_POOL) { k -> attachmentPanelComponent(size = panelSize(360.dp, 40.dp)) { StarTagFloatView(tagFloatSlots[k]) } }
     val guideComp = attachmentPanelComponent(size = panelSize(GuideWidth, GuideHeight)) {
-        GuideSilkView(silk, CanvasTheme.DARK, "星图引路光")
+        if (aiUiVisible) {
+            GuideSilkView(silk, CanvasTheme.DARK, "星图引路光")
+        }
     }
     val messageComp = attachmentPanelComponent(size = panelSize(520.dp, 200.dp)) {
         StarPanelTheme {
             Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.Center) {
                 when {
-                    emptyVault -> StarEmptyPanel(ai?.isAvailable == true) { exit(null) }
+                    emptyVault -> StarEmptyPanel(aiAvailable = aiUiVisible && ai?.isAvailable == true) { exit(null) }
                     loadingText != null -> StarLoadingPanel(loadingText!!)
                 }
             }
@@ -1306,7 +1320,7 @@ private fun StarFieldContent(repo: VaultRepository, selectPath: String?, session
             }
 
             // 星夜回响浮卡：前下方 1.08 m、底部锚在眼睛下方 0.32 m 向上自适应延展
-            val hasReflection = ctl.reflectionText != null
+            val hasReflection = AiServices.isUiVisible && ctl.reflectionText != null
             if (reflectionEntity.enabled != hasReflection) reflectionEntity.enabled = hasReflection
             if (hasReflection) {
                 if (reflectionPos == null) {
@@ -1524,7 +1538,7 @@ class StarFieldAutomation(private val ctl: StarFieldController, private val inpu
             "edit" -> ctl.deck.paths.firstOrNull()?.let { ctl.edit(it) }
             "script" -> StarScript.Kind.entries.firstOrNull { it.name.equals(arg, ignoreCase = true) || it.label == arg }?.let { ctl.ai?.runScript(it) }
             "say" -> ctl.ai?.run(arg)
-            "voice" -> ctl.ai?.pressVoice()
+            "voice" -> if (AiServices.isUiVisible) ctl.ai?.pressVoice()
             "stop" -> ctl.ai?.stop()
             "confirm" -> ctl.previewCard?.answer(true)
             "cancel" -> ctl.previewCard?.answer(false)

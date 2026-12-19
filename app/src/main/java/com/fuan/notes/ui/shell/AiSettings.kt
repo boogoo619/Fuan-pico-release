@@ -82,7 +82,8 @@ import kotlinx.coroutines.launch
 
 /**
  * 设置 → AI 服务（docs/features/settings.md / star-map-ai.md）：
- * - 云服务模式：内置语音识别、大模型、快速判断、视觉模型 4 项并支持一键测全链路，同页附带 Tripo 自备 3D 模型生成配置区；
+ * - 关闭模式：隐藏全应用全部 AI 入口、不发出任何 AI 网络请求，且完整保留本地已保存的自定义配置与 Key；
+ * - 浮案云服务：内置语音识别、大模型、快速判断、视觉模型 4 项并支持一键测全链路，同页附带 Tripo 自备 3D 模型生成配置区；
  * - 自定义 API 模式：顶部 5 项子切换（语音 / 大模型 / 快速判断 / 视觉 / 3D 生成），每项均支持自定义接入点、模型与 Key，
  *   切换子项保留未保存草稿，由底部固定「保存」栏统一写入 Keystore 加密存储。
  */
@@ -268,12 +269,31 @@ internal fun AiServicesBody(
         }
     }
     Text(
-        if (draft.isCloud) AiDefaults.CLOUD_DISCLOSURE else AiDefaults.DISCLOSURE,
+        when {
+            draft.isOff -> "已关闭所有 AI 功能，浮案将以纯粹的本地笔记模式运行，不展示任何 AI 入口，也不会发出 AI 网络请求。"
+            draft.isCloud -> AiDefaults.CLOUD_DISCLOSURE
+            else -> AiDefaults.DISCLOSURE
+        },
         style = PicoTheme.typography.bodySmall,
         color = PicoTheme.colorScheme.labelSecondary,
     )
 
-    if (draft.isCloud) {
+    when {
+        draft.isOff -> {
+            SettingsGroupCard("纯净笔记模式") {
+                Text(
+                    "已隐藏底栏语音、右侧 AI 侧栏、AI 读图、星图助手、沙盘 3D 模型生成与 AI 技能等全部入口；切回「浮案云服务」或「自定义 API」即可重新开启。",
+                    style = PicoTheme.typography.bodySmall,
+                    color = PicoTheme.colorScheme.labelSecondary,
+                )
+                Text(
+                    "已保存的自定义 API 配置与 Key 仍保留在本地，随时切回即可恢复。",
+                    style = PicoTheme.typography.bodySmall,
+                    color = PicoTheme.colorScheme.labelTertiary,
+                )
+            }
+        }
+        draft.isCloud -> {
         SettingsGroupCard("浮案云服务") {
             Text(
                 "已内置语音识别、大模型（DeepSeek Flash）、快速判断（Jev）与视觉读图 4 项服务，无需填写 API Key，开箱即可在星图、画布、笔记与看图中直接调用。",
@@ -305,7 +325,8 @@ internal fun AiServicesBody(
         SettingsGroupCard("语音偏好") {
             VoiceEndModePicker(VoicePrefs.endMode) { VoicePrefs.set(context, it) }
         }
-    } else {
+        }
+        else -> {
         SegmentControl(modifier = Modifier.fillMaxWidth()) {
             AiService.entries.forEach { service ->
                 val configured = draft.isConfigured(service)
@@ -346,6 +367,7 @@ internal fun AiServicesBody(
             AiService.VISION -> VisionCustomSection(controller, useTwoColumnFields)
             AiService.MODEL_3D -> Model3dCustomSection(controller, showCloudUnavailableNotice = false)
         }
+        }
     }
 }
 
@@ -355,6 +377,30 @@ internal fun AiServicesFooter(
     modifier: Modifier = Modifier,
 ) {
     val draft = controller.draft
+    if (draft.isOff) {
+        Row(
+            modifier = modifier,
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                controller.message?.let { (ok, text) ->
+                    Text(
+                        text,
+                        style = PicoTheme.typography.bodySmall,
+                        color = if (ok) FuanColors.SuccessLight else PicoTheme.colorScheme.error,
+                        modifier = if (ok) Modifier.vibrantEffect(Vibrant.None) else Modifier,
+                    )
+                }
+                Text(
+                    "本开关仅保存在这台设备上；已保存的自定义 Key 不会被清除。",
+                    style = PicoTheme.typography.bodySmall,
+                    color = PicoTheme.colorScheme.labelTertiary,
+                )
+            }
+        }
+        return
+    }
     if (draft.isCloud) {
         Row(
             modifier = modifier,
@@ -388,6 +434,7 @@ internal fun AiServicesFooter(
     val visionReady = draft.isVisionReady
     val model3dReady = draft.isModel3dReady
     val summary = when {
+        !draft.hasAnyConfiguredService -> "当前未配置任何服务，应用界面将隐藏所有 AI 入口；填好任意一项并保存后自动显示。"
         coreReady && visionReady && model3dReady -> "全部五项服务均已配置（语音、大模型、Jev、视觉模型、3D 生成）。"
         coreReady && visionReady -> "前四项服务已就绪；如需用自有 Key 生成 3D 模型，可补填 3D 生成（Tripo）。"
         coreReady -> "核心三项（语音、大模型、Jev）已就绪；视觉模型与 3D 模型生成按需选配。"

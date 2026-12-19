@@ -30,6 +30,9 @@ data class SettingsLayoutMetrics(
         val CompactSidebarWidth = 232.dp
         val TwoColumnRightPaneMinWidth = 572.dp
 
+        fun visibleTabs(aiUiVisible: Boolean): List<SettingsTab> =
+            if (aiUiVisible) SettingsTab.entries else SettingsTab.entries.filter { it != SettingsTab.SKILLS }
+
         fun resolve(windowWidth: Dp, windowHeight: Dp): SettingsLayoutMetrics {
             val w = if (windowWidth > 0.dp) windowWidth else 1280.dp
             val h = if (windowHeight > 0.dp) windowHeight else 720.dp

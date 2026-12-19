@@ -69,6 +69,7 @@ import com.fuan.notes.data.SoundPrefs
 import com.fuan.notes.data.StartupPrefs
 import com.fuan.notes.data.VaultEntry
 import com.fuan.notes.data.WindowPlacementPrefs
+import com.fuan.notes.data.ai.AiServices
 import com.fuan.notes.ui.common.DialogButtonRow
 import com.fuan.notes.ui.common.FuanIcons
 import com.fuan.notes.ui.common.onSecondaryClick
@@ -136,10 +137,15 @@ fun SettingsSheet(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
-    remember { StartupPrefs.init(context); WindowPlacementPrefs.init(context); SoundPrefs.init(context) }
+    remember { StartupPrefs.init(context); WindowPlacementPrefs.init(context); SoundPrefs.init(context); AiServices.init(context) }
     val metrics = SettingsLayoutMetrics.resolve(windowWidth, windowHeight)
+    val aiUiVisible = AiServices.isUiVisible
+    val visibleTabs = SettingsLayoutMetrics.visibleTabs(aiUiVisible)
 
     var selectedTab by remember(initialTab) { mutableStateOf(initialTab) }
+    LaunchedEffect(aiUiVisible, selectedTab) {
+        if (!aiUiVisible && selectedTab == SettingsTab.SKILLS) selectedTab = SettingsTab.AI
+    }
     var showCreateVault by remember { mutableStateOf(false) }
     var deleteTarget by remember { mutableStateOf<VaultEntry?>(null) }
     var vaultMessage by remember { mutableStateOf<String?>(null) }
@@ -178,6 +184,7 @@ fun SettingsSheet(
             if (metrics.isTwoPane) {
                 Row(Modifier.fillMaxSize()) {
                     SettingsSidebar(
+                        visibleTabs = visibleTabs,
                         selectedTab = selectedTab,
                         onSelect = { selectedTab = it },
                         sidebarWidth = metrics.sidebarWidth,
@@ -194,6 +201,7 @@ fun SettingsSheet(
                         )
                         SettingsRightBodyAndFooter(
                             selectedTab = selectedTab,
+                            aiUiVisible = aiUiVisible,
                             useTwoColumnFields = metrics.useTwoColumnFields,
                             busy = busy,
                             vaultMessage = vaultMessage,
@@ -296,7 +304,7 @@ fun SettingsSheet(
                             }
                         }
                         SegmentControl(modifier = Modifier.fillMaxWidth()) {
-                            SettingsTab.entries.forEach { tab ->
+                            visibleTabs.forEach { tab ->
                                 SegmentItem(
                                     selected = selectedTab == tab,
                                     onClick = { selectedTab = tab },
@@ -309,6 +317,7 @@ fun SettingsSheet(
                     HorizontalDivider()
                     SettingsRightBodyAndFooter(
                         selectedTab = selectedTab,
+                        aiUiVisible = aiUiVisible,
                         useTwoColumnFields = false,
                         busy = busy,
                         vaultMessage = vaultMessage,
@@ -453,6 +462,7 @@ fun SettingsSheet(
 
 @Composable
 private fun SettingsSidebar(
+    visibleTabs: List<SettingsTab>,
     selectedTab: SettingsTab,
     onSelect: (SettingsTab) -> Unit,
     sidebarWidth: Dp,
@@ -476,7 +486,7 @@ private fun SettingsSidebar(
         },
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            SettingsTab.entries.forEach { tab ->
+            visibleTabs.forEach { tab ->
                 val icon = when (tab) {
                     SettingsTab.GENERAL -> FuanIcons.Gear
                     SettingsTab.VAULTS -> PicoIcons.Outlined.Folder2
@@ -550,6 +560,7 @@ private fun SettingsRightHeader(
 @Composable
 private fun ColumnScope.SettingsRightBodyAndFooter(
     selectedTab: SettingsTab,
+    aiUiVisible: Boolean,
     useTwoColumnFields: Boolean,
     busy: Boolean,
     vaultMessage: String?,
@@ -584,7 +595,7 @@ private fun ColumnScope.SettingsRightBodyAndFooter(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 when (selectedTab) {
-                    SettingsTab.GENERAL -> GeneralTabContent()
+                    SettingsTab.GENERAL -> GeneralTabContent(aiUiVisible = aiUiVisible)
                     SettingsTab.VAULTS -> VaultsTabContent(
                         busy = busy,
                         vaultMessage = vaultMessage,
@@ -655,7 +666,7 @@ private fun SettingsFooterScopeNote(note: String) {
 }
 
 @Composable
-private fun GeneralTabContent() {
+private fun GeneralTabContent(aiUiVisible: Boolean) {
     val context = LocalContext.current
     SettingsGroupCard("启动") {
         Text("启动时打开", color = PicoTheme.colorScheme.labelPrimary)
@@ -702,7 +713,12 @@ private fun GeneralTabContent() {
     SettingsGroupCard("声音", padding = PaddingValues(0.dp)) {
         ListItem(
             headlineContent = { Text("提示音") },
-            supportingContent = { Text("勾选待办、星图引路光、画布 AI 与矩阵模式提示音") },
+            supportingContent = {
+                Text(
+                    if (aiUiVisible) "勾选待办、星图引路光、画布 AI 与矩阵模式提示音"
+                    else "勾选待办与矩阵模式提示音",
+                )
+            },
             trailingContent = {
                 Box(Modifier.padding(end = 12.dp)) {
                     Switch(

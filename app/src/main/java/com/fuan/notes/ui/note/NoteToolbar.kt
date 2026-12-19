@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -73,6 +74,7 @@ import com.fuan.notes.core.settings.NoteTheme
 import com.fuan.notes.core.vault.BacklinkSnippetFormatter
 import com.fuan.notes.core.vault.FileKind
 import com.fuan.notes.core.vault.VaultPaths
+import com.fuan.notes.data.ai.AiServices
 import com.fuan.notes.ui.canvas.PickerKind
 import com.fuan.notes.ui.common.FuanIcons
 import com.fuan.notes.ui.common.CenterMicIsland
@@ -163,23 +165,27 @@ fun NoteToolbar(
     onLocate: () -> Unit,
     allowMatrix: Boolean,
     onCapture: () -> Unit = {},
+    showAi: Boolean = AiServices.isUiVisible,
 ) {
     val ctrl = page.editor ?: return
     val path = page.currentPath ?: return
     val editing = page.editing
-    val mode = NoteToolbarMetrics.modeFor(contentWidth, editing, minimal)
+    val mode = NoteToolbarMetrics.modeFor(contentWidth, editing, minimal, showAi = showAi)
     val showLabels = mode.showLabels
     var panel by remember(ctrl, editing, minimal) { mutableStateOf<NotePanel?>(null) }
 
     LaunchedEffect(mode) {
-        if (mode != NoteToolbarMode.EDITING_COMPACT_ICONS && panel == NotePanel.More) {
+        if (mode == NoteToolbarMode.HIDDEN) {
+            panel = null
+        } else if (mode != NoteToolbarMode.EDITING_COMPACT_ICONS && panel == NotePanel.More) {
             panel = null
         }
     }
 
-    LaunchedEffect(panel) { ctrl.toolbarPanelOpen = panel != null }
+    val effectivePanel = panel.takeUnless { mode == NoteToolbarMode.HIDDEN }
+    LaunchedEffect(effectivePanel) { ctrl.toolbarPanelOpen = effectivePanel != null }
     // 「外观」不压暗背景以便实时判断亮度与字号；其余弹层（反链 / 插入 / 更多）平滑压暗背景聚焦前景。
-    val shouldDim = panel == NotePanel.Backlinks || panel == NotePanel.Insert || panel == NotePanel.More
+    val shouldDim = effectivePanel == NotePanel.Backlinks || effectivePanel == NotePanel.Insert || effectivePanel == NotePanel.More
     LaunchedEffect(shouldDim) { onDimBackdropChange(shouldDim) }
     DisposableEffect(ctrl) {
         ctrl.onDismissToolbarPanel = { panel = null }
@@ -189,6 +195,7 @@ fun NoteToolbar(
             onDimBackdropChange(false)
         }
     }
+    if (mode == NoteToolbarMode.HIDDEN) return
 
     fun toggle(next: NotePanel) {
         if (!PopoverToggle.justDismissed(next)) {
@@ -224,182 +231,185 @@ fun NoteToolbar(
 
     val barPalette = palette.forAugmentBar()
 
-    // 透明 Augment 承载三座独立胶囊岛，位置与官方 Toolbar 保持一致：
-    // 水平永远居中于整个窗口宽度（x = 0 dp）、垂直中心骑跨窗口下边缘（y = 0 dp）、前浮 16 dp。
+    // 透明 Augment 承载底栏：水平永远居中于整个窗口宽度（x = 0 dp）、垂直中心骑跨窗口下边缘（y = 0 dp）、前浮 16 dp。
+    // 开启 AI 时保持三座独立胶囊岛；关闭 AI（纯净笔记模式）时合并为单条居中大胶囊。
     FloatingToolbarAugment {
-        val leftIsland: (@Composable () -> Unit)? = when (mode) {
-            NoteToolbarMode.READING_MIC_ONLY -> null
+        val leftActions: (@Composable RowScope.() -> Unit)? = when (mode) {
+            NoteToolbarMode.HIDDEN, NoteToolbarMode.READING_MIC_ONLY -> null
             NoteToolbarMode.READING_LABELED, NoteToolbarMode.READING_ICONS -> ({
-                FloatingToolbarIsland(barPalette) {
-                    PopoverAbove(
-                        open = panel == NotePanel.Display,
-                        onDismiss = { if (panel == NotePanel.Display) panel = null },
-                        gap = FloatingToolbarTokens.PopupAboveButtonGap,
-                        toggleKey = NotePanel.Display,
-                        palette = palette,
-                        anchor = {
-                            NoteBarAction(FuanIcons.Appearance, "外观", showLabels, barPalette, active = panel == NotePanel.Display) {
-                                toggle(NotePanel.Display)
-                            }
-                        },
-                    ) {
-                        DisplayPanel(display, palette, onUpdateDisplay, pills, displayWidth, dismiss)
-                    }
-                    NoteBarAction(StarIcons.Graph, "星图", showLabels, barPalette, description = "在星图中定位", onClick = onLocate)
-                }
-            })
-            NoteToolbarMode.EDITING_LABELED, NoteToolbarMode.EDITING_ICONS -> ({
-                FloatingToolbarIsland(barPalette) {
-                    PopoverAbove(
-                        open = panel == NotePanel.Display,
-                        onDismiss = { if (panel == NotePanel.Display) panel = null },
-                        gap = FloatingToolbarTokens.PopupAboveButtonGap,
-                        toggleKey = NotePanel.Display,
-                        palette = palette,
-                        anchor = {
-                            NoteBarAction(FuanIcons.Appearance, "外观", showLabels, barPalette, active = panel == NotePanel.Display) {
-                                toggle(NotePanel.Display)
-                            }
-                        },
-                    ) {
-                        DisplayPanel(display, palette, onUpdateDisplay, pills, displayWidth, dismiss)
-                    }
-                    NoteBarAction(FuanIcons.Undo, "撤销", showLabels, barPalette, enabled = ctrl.canUndo, onClick = ctrl::undo)
-                    NoteBarAction(FuanIcons.Redo, "重做", showLabels, barPalette, enabled = ctrl.canRedo, onClick = ctrl::redo)
-                }
-            })
-            NoteToolbarMode.EDITING_COMPACT_ICONS -> ({
-                FloatingToolbarIsland(barPalette) {
-                    val moreActive = panel == NotePanel.More ||
-                        panel == NotePanel.Display ||
-                        panel == NotePanel.Backlinks ||
-                        panel == NotePanel.Insert
-                    PopoverAbove(
-                        open = panel == NotePanel.More,
-                        onDismiss = { if (panel == NotePanel.More) panel = null },
-                        gap = FloatingToolbarTokens.PopupAboveButtonGap,
-                        toggleKey = NotePanel.More,
-                        horizontalPlacement = HorizontalPlacement.alignStart(),
-                        palette = palette,
-                        anchor = {
-                            NoteBarAction(PicoIcons.Outlined.Ellipsis, "更多", showLabels = false, palette = barPalette, active = moreActive) {
-                                if (panel == NotePanel.Display || panel == NotePanel.Backlinks || panel == NotePanel.Insert) {
-                                    panel = null
-                                } else {
-                                    toggle(NotePanel.More)
-                                }
-                            }
-                        },
-                    ) {
-                        CompactMoreMenu(palette) { target -> panel = target }
-                    }
-                    NoteBarAction(FuanIcons.Undo, "撤销", showLabels = false, palette = barPalette, enabled = ctrl.canUndo, onClick = ctrl::undo)
-                }
-            })
-            NoteToolbarMode.EDITING_MINIMAL -> ({
-                FloatingToolbarIsland(barPalette) {
-                    NoteBarAction(FuanIcons.Undo, "撤销", showLabels = false, palette = barPalette, enabled = ctrl.canUndo, onClick = ctrl::undo)
-                }
-            })
-        }
-
-        val rightIsland: (@Composable () -> Unit)? = when (mode) {
-            NoteToolbarMode.READING_MIC_ONLY -> null
-            NoteToolbarMode.READING_LABELED, NoteToolbarMode.READING_ICONS -> ({
-                FloatingToolbarIsland(barPalette) {
-                    PopoverAbove(
-                        open = panel == NotePanel.Backlinks,
-                        onDismiss = { if (panel == NotePanel.Backlinks) panel = null },
-                        gap = FloatingToolbarTokens.PopupAboveButtonGap,
-                        toggleKey = NotePanel.Backlinks,
-                        palette = palette,
-                        anchor = {
-                            NoteBarAction(LinkIcon, "反链", showLabels, barPalette, active = panel == NotePanel.Backlinks) {
-                                toggle(NotePanel.Backlinks)
-                            }
-                        },
-                    ) {
-                        BacklinksPanel(page, path, backlinksWidth, palette, dismiss)
-                    }
-                    NoteBarAction(FuanIcons.Compose, "编辑", showLabels, barPalette, emphasized = true) {
-                        dismiss()
-                        page.editing = true
-                    }
-                }
-            })
-            NoteToolbarMode.EDITING_LABELED, NoteToolbarMode.EDITING_ICONS -> ({
-                FloatingToolbarIsland(barPalette) {
-                    PopoverAbove(
-                        open = panel == NotePanel.Backlinks,
-                        onDismiss = { if (panel == NotePanel.Backlinks) panel = null },
-                        gap = FloatingToolbarTokens.PopupAboveButtonGap,
-                        toggleKey = NotePanel.Backlinks,
-                        palette = palette,
-                        anchor = {
-                            NoteBarAction(LinkIcon, "反链", showLabels, barPalette, active = panel == NotePanel.Backlinks) {
-                                toggle(NotePanel.Backlinks)
-                            }
-                        },
-                    ) {
-                        BacklinksPanel(page, path, backlinksWidth, palette, dismiss)
-                    }
-                    PopoverAbove(
-                        open = panel == NotePanel.Insert,
-                        onDismiss = { if (panel == NotePanel.Insert) panel = null },
-                        gap = FloatingToolbarTokens.PopupAboveButtonGap,
-                        toggleKey = NotePanel.Insert,
-                        palette = palette,
-                        anchor = {
-                            NoteBarAction(PicoIcons.Outlined.Plus, "插入", showLabels, barPalette, active = panel == NotePanel.Insert) {
-                                toggle(NotePanel.Insert)
-                            }
-                        },
-                    ) {
-                        InsertPanel(page, ctrl, preferredPaths, insertWidth, palette, dismiss, insertText, onCapture)
-                    }
-                    NoteBarAction(FuanIcons.Check, "完成", showLabels, barPalette, emphasized = true, onClick = finishEditing)
-                }
-            })
-            NoteToolbarMode.EDITING_COMPACT_ICONS -> ({
-                FloatingToolbarIsland(barPalette) {
-                    NoteBarAction(FuanIcons.Redo, "重做", showLabels = false, palette = barPalette, enabled = ctrl.canRedo, onClick = ctrl::redo)
-                    NoteBarAction(FuanIcons.Check, "完成", showLabels = false, palette = barPalette, emphasized = true, onClick = finishEditing)
-                }
-            })
-            NoteToolbarMode.EDITING_MINIMAL -> ({
-                FloatingToolbarIsland(barPalette) {
-                    NoteBarAction(FuanIcons.Check, "完成", showLabels = false, palette = barPalette, emphasized = true, onClick = finishEditing)
-                }
-            })
-        }
-
-        CenteredThreeIslands(
-            left = leftIsland,
-            center = {
-                val compactPanel = panel?.takeIf { mode == NoteToolbarMode.EDITING_COMPACT_ICONS && it != NotePanel.More }
                 PopoverAbove(
-                    open = compactPanel != null,
-                    onDismiss = { if (panel == compactPanel) panel = null },
-                    // CenterMicIsland 外盒即 64 dp 岛边界，距顶缘留 12 dp 视觉缝隙即可与其他面板严格对齐。
-                    gap = FloatingToolbarTokens.PanelGap,
-                    toggleKey = compactPanel,
+                    open = panel == NotePanel.Display,
+                    onDismiss = { if (panel == NotePanel.Display) panel = null },
+                    gap = FloatingToolbarTokens.PopupAboveButtonGap,
+                    toggleKey = NotePanel.Display,
                     palette = palette,
                     anchor = {
-                        CenterMicIsland(barPalette) {
-                            NoteAiMic(ctrl, minimal, palette = palette, buttonPalette = barPalette)
+                        NoteBarAction(FuanIcons.Appearance, "外观", showLabels, barPalette, active = panel == NotePanel.Display) {
+                            toggle(NotePanel.Display)
                         }
                     },
                 ) {
-                    when (compactPanel) {
-                        NotePanel.Display -> DisplayPanel(display, palette, onUpdateDisplay, pills, displayWidth, dismiss)
-                        NotePanel.Backlinks -> BacklinksPanel(page, path, backlinksWidth, palette, dismiss)
-                        NotePanel.Insert -> InsertPanel(page, ctrl, preferredPaths, insertWidth, palette, dismiss, insertText, onCapture)
-                        else -> Unit
-                    }
+                    DisplayPanel(display, palette, onUpdateDisplay, pills, displayWidth, dismiss)
                 }
-            },
-            right = rightIsland,
-        )
+                NoteBarAction(StarIcons.Graph, "星图", showLabels, barPalette, description = "在星图中定位", onClick = onLocate)
+            })
+            NoteToolbarMode.EDITING_LABELED, NoteToolbarMode.EDITING_ICONS -> ({
+                PopoverAbove(
+                    open = panel == NotePanel.Display,
+                    onDismiss = { if (panel == NotePanel.Display) panel = null },
+                    gap = FloatingToolbarTokens.PopupAboveButtonGap,
+                    toggleKey = NotePanel.Display,
+                    palette = palette,
+                    anchor = {
+                        NoteBarAction(FuanIcons.Appearance, "外观", showLabels, barPalette, active = panel == NotePanel.Display) {
+                            toggle(NotePanel.Display)
+                        }
+                    },
+                ) {
+                    DisplayPanel(display, palette, onUpdateDisplay, pills, displayWidth, dismiss)
+                }
+                NoteBarAction(FuanIcons.Undo, "撤销", showLabels, barPalette, enabled = ctrl.canUndo, onClick = ctrl::undo)
+                NoteBarAction(FuanIcons.Redo, "重做", showLabels, barPalette, enabled = ctrl.canRedo, onClick = ctrl::redo)
+            })
+            NoteToolbarMode.EDITING_COMPACT_ICONS -> ({
+                val moreActive = panel == NotePanel.More ||
+                    panel == NotePanel.Display ||
+                    panel == NotePanel.Backlinks ||
+                    panel == NotePanel.Insert
+                PopoverAbove(
+                    open = panel == NotePanel.More,
+                    onDismiss = { if (panel == NotePanel.More) panel = null },
+                    gap = FloatingToolbarTokens.PopupAboveButtonGap,
+                    toggleKey = NotePanel.More,
+                    horizontalPlacement = HorizontalPlacement.alignStart(),
+                    palette = palette,
+                    anchor = {
+                        NoteBarAction(PicoIcons.Outlined.Ellipsis, "更多", showLabels = false, palette = barPalette, active = moreActive) {
+                            if (panel == NotePanel.Display || panel == NotePanel.Backlinks || panel == NotePanel.Insert) {
+                                panel = null
+                            } else {
+                                toggle(NotePanel.More)
+                            }
+                        }
+                    },
+                ) {
+                    CompactMoreMenu(palette) { target -> panel = target }
+                }
+                NoteBarAction(FuanIcons.Undo, "撤销", showLabels = false, palette = barPalette, enabled = ctrl.canUndo, onClick = ctrl::undo)
+            })
+            NoteToolbarMode.EDITING_MINIMAL -> ({
+                NoteBarAction(FuanIcons.Undo, "撤销", showLabels = false, palette = barPalette, enabled = ctrl.canUndo, onClick = ctrl::undo)
+            })
+        }
+
+        val rightActions: (@Composable RowScope.() -> Unit)? = when (mode) {
+            NoteToolbarMode.HIDDEN, NoteToolbarMode.READING_MIC_ONLY -> null
+            NoteToolbarMode.READING_LABELED, NoteToolbarMode.READING_ICONS -> ({
+                PopoverAbove(
+                    open = panel == NotePanel.Backlinks,
+                    onDismiss = { if (panel == NotePanel.Backlinks) panel = null },
+                    gap = FloatingToolbarTokens.PopupAboveButtonGap,
+                    toggleKey = NotePanel.Backlinks,
+                    palette = palette,
+                    anchor = {
+                        NoteBarAction(LinkIcon, "反链", showLabels, barPalette, active = panel == NotePanel.Backlinks) {
+                            toggle(NotePanel.Backlinks)
+                        }
+                    },
+                ) {
+                    BacklinksPanel(page, path, backlinksWidth, palette, dismiss)
+                }
+                NoteBarAction(FuanIcons.Compose, "编辑", showLabels, barPalette, emphasized = true) {
+                    dismiss()
+                    page.editing = true
+                }
+            })
+            NoteToolbarMode.EDITING_LABELED, NoteToolbarMode.EDITING_ICONS -> ({
+                PopoverAbove(
+                    open = panel == NotePanel.Backlinks,
+                    onDismiss = { if (panel == NotePanel.Backlinks) panel = null },
+                    gap = FloatingToolbarTokens.PopupAboveButtonGap,
+                    toggleKey = NotePanel.Backlinks,
+                    palette = palette,
+                    anchor = {
+                        NoteBarAction(LinkIcon, "反链", showLabels, barPalette, active = panel == NotePanel.Backlinks) {
+                            toggle(NotePanel.Backlinks)
+                        }
+                    },
+                ) {
+                    BacklinksPanel(page, path, backlinksWidth, palette, dismiss)
+                }
+                PopoverAbove(
+                    open = panel == NotePanel.Insert,
+                    onDismiss = { if (panel == NotePanel.Insert) panel = null },
+                    gap = FloatingToolbarTokens.PopupAboveButtonGap,
+                    toggleKey = NotePanel.Insert,
+                    palette = palette,
+                    anchor = {
+                        NoteBarAction(PicoIcons.Outlined.Plus, "插入", showLabels, barPalette, active = panel == NotePanel.Insert) {
+                            toggle(NotePanel.Insert)
+                        }
+                    },
+                ) {
+                    InsertPanel(page, ctrl, preferredPaths, insertWidth, palette, dismiss, insertText, onCapture)
+                }
+                NoteBarAction(FuanIcons.Check, "完成", showLabels, barPalette, emphasized = true, onClick = finishEditing)
+            })
+            NoteToolbarMode.EDITING_COMPACT_ICONS -> ({
+                NoteBarAction(FuanIcons.Redo, "重做", showLabels = false, palette = barPalette, enabled = ctrl.canRedo, onClick = ctrl::redo)
+                NoteBarAction(FuanIcons.Check, "完成", showLabels = false, palette = barPalette, emphasized = true, onClick = finishEditing)
+            })
+            NoteToolbarMode.EDITING_MINIMAL -> ({
+                NoteBarAction(FuanIcons.Check, "完成", showLabels = false, palette = barPalette, emphasized = true, onClick = finishEditing)
+            })
+        }
+
+        val compactPanel = panel?.takeIf { mode == NoteToolbarMode.EDITING_COMPACT_ICONS && it != NotePanel.More }
+        val compactPopoverContent: @Composable () -> Unit = {
+            when (compactPanel) {
+                NotePanel.Display -> DisplayPanel(display, palette, onUpdateDisplay, pills, displayWidth, dismiss)
+                NotePanel.Backlinks -> BacklinksPanel(page, path, backlinksWidth, palette, dismiss)
+                NotePanel.Insert -> InsertPanel(page, ctrl, preferredPaths, insertWidth, palette, dismiss, insertText, onCapture)
+                else -> Unit
+            }
+        }
+        if (showAi) {
+            CenteredThreeIslands(
+                left = leftActions?.let { actions -> { FloatingToolbarIsland(barPalette, actions) } },
+                center = {
+                    PopoverAbove(
+                        open = compactPanel != null,
+                        onDismiss = { if (panel == compactPanel) panel = null },
+                        // CenterMicIsland 外盒即 64 dp 岛边界，距顶缘留 12 dp 视觉缝隙即可与其他面板严格对齐。
+                        gap = FloatingToolbarTokens.PanelGap,
+                        toggleKey = compactPanel,
+                        palette = palette,
+                        anchor = {
+                            CenterMicIsland(barPalette) {
+                                NoteAiMic(ctrl, minimal, palette = palette, buttonPalette = barPalette)
+                            }
+                        },
+                        content = compactPopoverContent,
+                    )
+                },
+                right = rightActions?.let { actions -> { FloatingToolbarIsland(barPalette, actions) } },
+            )
+        } else {
+            PopoverAbove(
+                open = compactPanel != null,
+                onDismiss = { if (panel == compactPanel) panel = null },
+                gap = FloatingToolbarTokens.PanelGap,
+                toggleKey = compactPanel,
+                palette = palette,
+                anchor = {
+                    FloatingToolbarIsland(barPalette) {
+                        leftActions?.invoke(this)
+                        rightActions?.invoke(this)
+                    }
+                },
+                content = compactPopoverContent,
+            )
+        }
     }
 }
 

@@ -18,7 +18,7 @@ internal object CanvasToolbarMetrics {
     val DividerHeight = 24.dp
     val DividerHorizontalPadding = 2.dp
 
-    fun minWindowWidth(density: Density): Dp = with(density) {
+    fun minWindowWidth(density: Density, showAi: Boolean = true): Dp = with(density) {
         val icon = FloatingToolbarTokens.ActionHeight.roundToPx()
         val pad = FloatingToolbarTokens.BarPadding.roundToPx()
         val gap = FloatingToolbarTokens.ItemGap.roundToPx()
@@ -28,8 +28,12 @@ internal object CanvasToolbarMetrics {
         val left = 2 * pad + 5 * icon + 4 * gap
         // 右岛在 spacedBy(4 dp) 行内共 6 个子节点（5 个图标 + 1 条分隔线）→ 5 个项间距。
         val right = 2 * pad + 5 * icon + divider + 5 * gap
-        val content = centeredWidth(left = left, center = center, right = right, islandGap = islandGap)
-        // 向上取整到整 dp，确保窗口缩到下限时三座纯图标岛与两侧窗边余量完整容纳。
+        val content = if (showAi) {
+            centeredWidth(left = left, center = center, right = right, islandGap = islandGap)
+        } else {
+            twoIslandWidth(left = left, right = right, islandGap = islandGap)
+        }
+        // 向上取整到整 dp，确保窗口缩到下限时纯图标岛与两侧窗边余量完整容纳。
         ceil(content.toDp().value).dp + FloatingToolbarTokens.WindowMargin * 2
     }
 
@@ -41,4 +45,6 @@ internal object CanvasToolbarMetrics {
 
     fun centeredWidth(left: Int, center: Int, right: Int, islandGap: Int): Int =
         2 * (maxOf(left, right) + islandGap) + center
+
+    fun twoIslandWidth(left: Int, right: Int, islandGap: Int): Int = left + islandGap + right
 }

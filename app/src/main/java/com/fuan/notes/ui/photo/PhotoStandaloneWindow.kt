@@ -49,6 +49,8 @@ import com.fuan.notes.app.Fuan
 import com.fuan.notes.core.stereo.PhotoPlaylistExtractor
 import com.fuan.notes.data.VaultEvent
 import com.fuan.notes.data.VaultRepository
+import com.fuan.notes.data.ai.AiServices
+import com.fuan.notes.data.ai.CloudAiConsent
 import com.fuan.notes.ui.common.FuanMotion
 import com.fuan.notes.ui.common.FuanToastHost
 import com.fuan.notes.ui.common.FuanToastHostState
@@ -174,6 +176,8 @@ private fun WindowContainerScope.PhotoStandaloneContent(
 
     val navigator = LocalSpatialNavigator.current
     val context = LocalContext.current
+    remember { AiServices.init(context) }
+    val aiUiVisible = AiServices.isUiVisible
     val scope = rememberCoroutineScope()
     val toastHost = remember(scope) { FuanToastHostState(scope) }
     DisposableEffect(toastHost) {
@@ -217,6 +221,13 @@ private fun WindowContainerScope.PhotoStandaloneContent(
         onDispose {
             photoAi.dispose()
             noteOrganizer.dispose()
+        }
+    }
+    LaunchedEffect(aiUiVisible) {
+        if (!aiUiVisible) {
+            photoAi.close()
+            noteOrganizer.discard()
+            CloudAiConsent.dismiss()
         }
     }
     var showAiSettingsSheet by remember { mutableStateOf(false) }
@@ -267,7 +278,7 @@ private fun WindowContainerScope.PhotoStandaloneContent(
             handleStandaloneBack()
             return@onPreviewKeyEvent true
         }
-        if ((e.isCtrlPressed || e.isMetaPressed) && e.key == Key.J) {
+        if (aiUiVisible && (e.isCtrlPressed || e.isMetaPressed) && e.key == Key.J) {
             if (photoAi.isOpen && photoAi.currentPath == activePath) {
                 photoAi.close()
             } else {
@@ -299,24 +310,28 @@ private fun WindowContainerScope.PhotoStandaloneContent(
             isStandaloneWindow = true,
             palette = chromePalette,
             windowWidth = windowWidth,
-            aiOpen = photoAi.isOpen || noteOrganizer.isOpen,
+            aiOpen = aiUiVisible && (photoAi.isOpen || noteOrganizer.isOpen),
             aiInputFocused = aiPanelFocused,
             darkroomEnabled = darkroomEnabled,
             onToggleDarkroom = { darkroomEnabled = !darkroomEnabled },
             onClose = handleStandaloneBack,
             onOpenStandalone = null,
-            onAskAi = onAskAi ?: { path ->
-                if (photoAi.isOpen && photoAi.currentPath == path) {
-                    photoAi.close()
-                } else {
-                    photoAi.openFor(path)
+            onAskAi = if (aiUiVisible) {
+                onAskAi ?: { path ->
+                    if (photoAi.isOpen && photoAi.currentPath == path) {
+                        photoAi.close()
+                    } else {
+                        photoAi.openFor(path)
+                    }
                 }
+            } else {
+                null
             },
             onCurrentPathChanged = { path -> photoAi.onPathChanged(path) },
             modifier = Modifier.fillMaxSize(),
         )
 
-        if ((photoAi.isOpen || noteOrganizer.isOpen) && minimal) {
+        if (aiUiVisible && (photoAi.isOpen || noteOrganizer.isOpen) && minimal) {
             val fallbackW = (windowWidth - 28.dp).coerceIn(260.dp, 380.dp)
             val fallbackH = (windowHeight - 96.dp).coerceAtLeast(240.dp)
             Box(
@@ -357,7 +372,7 @@ private fun WindowContainerScope.PhotoStandaloneContent(
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "standalonePhotoAiAngle",
     )
-    if ((photoAi.isOpen || noteOrganizer.isOpen) && !minimal) {
+    if (aiUiVisible && (photoAi.isOpen || noteOrganizer.isOpen) && !minimal) {
         Subwindow(
             placement = SubwindowPlacement.Right,
             offset = DpOffset3D(SubwindowGeometry.Gap, 0.dp, 0.dp),

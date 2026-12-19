@@ -20,6 +20,7 @@ import com.fuan.notes.data.VaultCatalogStore
 import com.fuan.notes.data.VaultEntry
 import com.fuan.notes.data.VaultRepository
 import com.fuan.notes.data.WindowPlacementPrefs
+import com.fuan.notes.data.ai.AiServices
 import com.fuan.notes.data.sync.OssCredentialStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -90,6 +91,7 @@ object Fuan {
         StartupPrefs.init(app)
         WindowPlacementPrefs.init(app)
         CanvasDrawPrefs.init(app)
+        AiServices.init(app)
         scope.launch {
             try {
                 val base = app.getExternalFilesDir(null) ?: app.filesDir

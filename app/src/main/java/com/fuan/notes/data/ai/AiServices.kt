@@ -15,6 +15,7 @@ import kotlinx.coroutines.withContext
 /**
  * 对外的 AI 配置入口（visionOS `AIServices.shared`）：
  * - [isReady]：三项核心服务是否就绪，决定星图/画布/笔记 AI 入口是否可用（云服务模式下默认就绪）；
+ * - [isUiVisible]：全局 AI UI 显隐开关（关闭模式或自定义 0/5 配置时为 false）；
  * - [missing]：还缺哪几项（自定义模式置灰提示用）；
  * - [config]：当前配置，给各控制器读取。
  * 第一次用到时从 Keystore 加密存储读入（[init]）并注册云服务令牌管理器；只在本设备，不进仓库与同步。
@@ -28,6 +29,7 @@ object AiServices {
     val isReady: Boolean get() = config.isComplete
     val isVisionReady: Boolean get() = config.isVisionReady
     val isModel3dReady: Boolean get() = config.isModel3dReady
+    val isUiVisible: Boolean get() = config.isAiUiVisible
     val missing: List<AiService> get() = config.missing
 
     /** 读入保存的配置（只做一次）；设置页与 AI 入口打开时调用。 */
